@@ -1,57 +1,14 @@
 <resources>
     <string name="app_name">경매 퀴즈</string>
 
-    <!-- Navigation -->
-    <string name="nav_quiz">오늘의 퀴즈</string>
-    <string name="nav_alerts">매일 알림</string>
-
-    <!-- Quiz Screen -->
+    <!-- WebView & Offline State -->
     <string name="quiz_title">경매 퀴즈</string>
-    <string name="quiz_subtitle">매일 새로운 5문제</string>
-    <string name="action_refresh">새로고침</string>
-    <string name="action_back">뒤로 가기</string>
-    <string name="action_open_browser">브라우저로 열기</string>
-    <string name="action_alerts_shortcut">알림 설정</string>
-    <string name="banner_permission_title">매일 5문제 도착 알림을 켜보세요</string>
-    <string name="banner_permission_cta">허용하기</string>
-    <string name="banner_dismiss">닫기</string>
     <string name="offline_title">퀴즈 페이지를 불러올 수 없어요</string>
     <string name="offline_description">인터넷 연결을 확인한 뒤 다시 시도해 주세요.</string>
     <string name="offline_retry">다시 시도</string>
-
-    <!-- Notification Hub Screen -->
-    <string name="alerts_hero_tag">DAILY 5 QUESTIONS</string>
-    <string name="alerts_countdown_label">다음 5문제 도착 알림까지</string>
-    <string name="alerts_paused_label">매일 알림이 일시 중지됨</string>
-    <string name="alerts_next_schedule_prefix">예정 시각</string>
-    <string name="alerts_toggle_title">매일 5문제 도착 알림</string>
-    <string name="alerts_toggle_subtitle_on">매일 설정한 시간에 푸시 알림을 보내드려요</string>
-    <string name="alerts_toggle_subtitle_off">알림을 켜면 매일 5문제 도착 소식을 놓치지 않아요</string>
-    <string name="alerts_time_title">도착 알림 시간</string>
-    <string name="alerts_time_subtitle">이 시간에 오늘의 5문제 도착 알림이 울립니다</string>
-    <string name="alerts_time_change">시간 변경</string>
-    <string name="alerts_permission_title">푸시 알림 권한</string>
-    <string name="alerts_permission_granted">알림 권한이 허용되어 있어요</string>
-    <string name="alerts_permission_denied">알림을 받으려면 권한 허용이 필요해요</string>
-    <string name="alerts_permission_request">권한 허용하기</string>
-    <string name="alerts_permission_settings">시스템 설정 열기</string>
-    <string name="alerts_test_title">알림 미리보기</string>
-    <string name="alerts_test_subtitle">지금 바로 5문제 도착 푸시 알림을 테스트해 보세요</string>
-    <string name="alerts_test_button">테스트 알림 보내기</string>
-    <string name="alerts_test_sent">테스트 알림을 발송했어요!</string>
-    <string name="alerts_last_sent_label">마지막 알림 발송</string>
-    <string name="alerts_last_sent_never">아직 발송 기록이 없어요</string>
-    <string name="alerts_source_label">연결된 퀴즈 웹앱</string>
-
-    <!-- Time Picker Dialog -->
-    <string name="dialog_time_title">매일 알림 시간 선택</string>
-    <string name="dialog_confirm">저장</string>
     <string name="dialog_cancel">취소</string>
 
-    <!-- Push Notification Channel & Copy -->
-    <string name="notification_channel_name">매일 경매 퀴즈 알림</string>
-    <string name="notification_channel_description">매일 새로운 경매 퀴즈 5문제 도착 시 푸시 알림을 보냅니다.</string>
-    <string name="notification_title">오늘의 경매 퀴즈 5문제가 도착했어요!</string>
-    <string name="notification_body">지금 바로 5문제를 풀고 실전 경매 감각을 키워보세요.</string>
-    <string name="notification_action_open">5문제 풀러 가기</string>
+    <!-- Notification Channel -->
+    <string name="notification_channel_name">경매 퀴즈 알림</string>
+    <string name="notification_channel_description">경매 퀴즈 알림을 누르면 앱으로 바로 이동합니다.</string>
 </resources>

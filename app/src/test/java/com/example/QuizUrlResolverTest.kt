@@ -1,0 +1,58 @@
+package com.example
+
+import com.example.bridge.QuizWebBridge
+import com.example.notifications.QuizNotificationHelper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class QuizUrlResolverTest {
+
+  @Test
+  fun resolveSafeQuizUrl_allowsMatchingHttpsHost() {
+    val url = "https://auction-quiz.unbone80.workers.dev/daily?set=5"
+    assertEquals(url, QuizNotificationHelper.resolveSafeQuizUrl(url))
+    assertTrue(QuizNotificationHelper.isAllowedQuizOrigin(url))
+  }
+
+  @Test
+  fun resolveSafeQuizUrl_rejectsDifferentHostAndHttpAndUserInfo() {
+    val evil = "https://evil.example.com/quiz"
+    val insecure = "http://auction-quiz.unbone80.workers.dev/quiz"
+    val userInfo = "https://auction-quiz.unbone80.workers.dev@evil.example.com/"
+    val js = "javascript:alert(1)"
+
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin(evil))
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin(insecure))
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin(userInfo))
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin(js))
+
+    assertEquals(QuizNotificationHelper.QUIZ_URL, QuizNotificationHelper.resolveSafeQuizUrl(evil))
+    assertEquals(
+      QuizNotificationHelper.QUIZ_URL,
+      QuizNotificationHelper.resolveSafeQuizUrl(insecure),
+    )
+    assertEquals(
+      QuizNotificationHelper.QUIZ_URL,
+      QuizNotificationHelper.resolveSafeQuizUrl(userInfo),
+    )
+    assertEquals(QuizNotificationHelper.QUIZ_URL, QuizNotificationHelper.resolveSafeQuizUrl(js))
+  }
+
+  @Test
+  fun resolveSafeQuizUrl_defaultsOnNullOrBlank() {
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin(null))
+    assertFalse(QuizNotificationHelper.isAllowedQuizOrigin("   "))
+    assertEquals(QuizNotificationHelper.QUIZ_URL, QuizNotificationHelper.resolveSafeQuizUrl(null))
+    assertEquals(QuizNotificationHelper.QUIZ_URL, QuizNotificationHelper.resolveSafeQuizUrl("   "))
+  }
+
+  @Test
+  fun buildDeviceReadyScript_containsEventAndGlobalSnapshot() {
+    val script = QuizWebBridge.buildDeviceReadyScript("""{"deviceId":"abc-123"}""")
+    assertTrue(script.contains("window.__AUCTION_QUIZ_DEVICE__"))
+    assertTrue(script.contains("auction-quiz-device-ready"))
+    assertTrue(script.contains("abc-123"))
+  }
+}

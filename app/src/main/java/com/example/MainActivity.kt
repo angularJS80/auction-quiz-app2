@@ -30,8 +30,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun handleLaunchIntent(intent: Intent?) {
-    if (intent?.getBooleanExtra(QuizNotificationHelper.EXTRA_FROM_NOTIFICATION, false) == true) {
-      viewModel.handleNotificationLaunch()
-    }
+    val targetUrl = QuizNotificationHelper.extractTargetUrl(intent) ?: return
+    viewModel.openTargetUrl(targetUrl)
   }
 }
