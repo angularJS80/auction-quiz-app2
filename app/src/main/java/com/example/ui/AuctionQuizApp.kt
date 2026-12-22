@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.ValueCallback
@@ -47,6 +48,7 @@ fun AuctionQuizApp(
 ) {
   val context = LocalContext.current
   val launchTarget by viewModel.launchTarget.collectAsStateWithLifecycle()
+  val fcmToken by viewModel.fcmToken.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   var progress by remember { mutableIntStateOf(0) }
@@ -57,6 +59,7 @@ fun AuctionQuizApp(
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var pageLoaded by remember { mutableStateOf(false) }
 
   val identityStore = remember(context) { DeviceIdentityStore(context) }
 
@@ -79,13 +82,34 @@ fun AuctionQuizApp(
     }
   }
 
-  val bridge = remember(identityStore) {
-    QuizWebBridge(
-      context = context,
-      identityStore = identityStore,
-      onRequestNotificationPermission = requestNotificationPermission,
-    ).also { bridgeRef = it }
+  val openNotificationSettings: () -> Unit = {
+    val intent =
+      Intent().apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          action = Settings.ACTION_APP_NOTIFICATION_SETTINGS
+          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+          action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+          data = Uri.fromParts("package", context.packageName, null)
+        }
+      }
+    try {
+      context.startActivity(intent)
+    } catch (_: Exception) {
+    }
   }
+
+  val bridge =
+    remember(identityStore) {
+      QuizWebBridge(
+          context = context,
+          identityStore = identityStore,
+          onRequestNotificationPermission = requestNotificationPermission,
+          onOpenNotificationSettings = openNotificationSettings,
+          onRefreshFcmToken = { viewModel.refreshFcmToken() },
+        )
+        .also { bridgeRef = it }
+    }
 
   LaunchedEffect(Unit) {
     if (
@@ -105,129 +129,133 @@ fun AuctionQuizApp(
     }
 
   val webView = remember {
-    WebView(context).apply {
-      settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
-        databaseEnabled = true
-        useWideViewPort = true
-        loadWithOverviewMode = true
-        setSupportZoom(true)
-        builtInZoomControls = true
-        displayZoomControls = false
-        cacheMode = WebSettings.LOAD_DEFAULT
-        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-      }
-      CookieManager.getInstance().setAcceptCookie(true)
-      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-      addJavascriptInterface(bridge, QuizWebBridge.JS_INTERFACE_NAME)
-
-      webViewClient =
-        object : WebViewClient() {
-          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            bridge.updateCurrentUrl(url)
-            isLoading = true
-            hasLoadError = false
-            canGoBack = view?.canGoBack() ?: false
-          }
-
-          override fun onPageFinished(view: WebView?, url: String?) {
-            bridge.updateCurrentUrl(url)
-            isLoading = false
-            canGoBack = view?.canGoBack() ?: false
-            if (view != null) {
-              bridge.dispatchDeviceReady(view)
-            }
-          }
-
-          override fun onReceivedError(
-            view: WebView?,
-            request: WebResourceRequest?,
-            error: WebResourceError?,
-          ) {
-            if (request?.isForMainFrame == true) {
-              isLoading = false
-              hasLoadError = true
-            }
-          }
-
-          override fun shouldOverrideUrlLoading(
-            view: WebView?,
-            request: WebResourceRequest?,
-          ): Boolean {
-            val url = request?.url?.toString() ?: return false
-            if (url.startsWith("http://") || url.startsWith("https://")) {
-              return false
-            }
-            return try {
-              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-              true
-            } catch (_: Exception) {
-              true
-            }
-          }
+    WebView(context)
+      .apply {
+        settings.apply {
+          javaScriptEnabled = true
+          domStorageEnabled = true
+          databaseEnabled = true
+          useWideViewPort = true
+          loadWithOverviewMode = true
+          setSupportZoom(true)
+          builtInZoomControls = true
+          displayZoomControls = false
+          cacheMode = WebSettings.LOAD_DEFAULT
+          mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-      webChromeClient =
-        object : WebChromeClient() {
-          override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            progress = newProgress
-            if (newProgress >= 100) {
+        addJavascriptInterface(bridge, QuizWebBridge.JS_INTERFACE_NAME)
+
+        webViewClient =
+          object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+              bridge.updateCurrentUrl(url)
+              pageLoaded = false
+              isLoading = true
+              hasLoadError = false
+              canGoBack = view?.canGoBack() ?: false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+              bridge.updateCurrentUrl(url)
+              pageLoaded = true
               isLoading = false
+              canGoBack = view?.canGoBack() ?: false
+              if (view != null) {
+                bridge.dispatchDeviceReady(view)
+              }
+            }
+
+            override fun onReceivedError(
+              view: WebView?,
+              request: WebResourceRequest?,
+              error: WebResourceError?,
+            ) {
+              if (request?.isForMainFrame == true) {
+                isLoading = false
+                hasLoadError = true
+              }
+            }
+
+            override fun shouldOverrideUrlLoading(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): Boolean {
+              val url = request?.url?.toString() ?: return false
+              if (url.startsWith("http://") || url.startsWith("https://")) {
+                return false
+              }
+              return try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                true
+              } catch (_: Exception) {
+                true
+              }
             }
           }
 
-          override fun onJsAlert(
-            view: WebView?,
-            url: String?,
-            message: String?,
-            result: JsResult?,
-          ): Boolean {
-            if (result != null) {
-              jsDialogState = JsDialogState(message.orEmpty(), isConfirm = false, result = result)
-              return true
+        webChromeClient =
+          object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+              progress = newProgress
+              if (newProgress >= 100) {
+                isLoading = false
+              }
             }
-            return super.onJsAlert(view, url, message, result)
-          }
 
-          override fun onJsConfirm(
-            view: WebView?,
-            url: String?,
-            message: String?,
-            result: JsResult?,
-          ): Boolean {
-            if (result != null) {
-              jsDialogState = JsDialogState(message.orEmpty(), isConfirm = true, result = result)
-              return true
+            override fun onJsAlert(
+              view: WebView?,
+              url: String?,
+              message: String?,
+              result: JsResult?,
+            ): Boolean {
+              if (result != null) {
+                jsDialogState = JsDialogState(message.orEmpty(), isConfirm = false, result = result)
+                return true
+              }
+              return super.onJsAlert(view, url, message, result)
             }
-            return super.onJsConfirm(view, url, message, result)
-          }
 
-          override fun onShowFileChooser(
-            webView: WebView?,
-            filePathCallback: ValueCallback<Array<Uri>>?,
-            fileChooserParams: FileChooserParams?,
-          ): Boolean {
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = filePathCallback
-            val mimeTypes =
-              fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
-                ?: arrayOf("*/*")
-            return try {
-              fileChooserLauncher.launch(if (mimeTypes.isEmpty()) arrayOf("*/*") else mimeTypes)
-              true
-            } catch (_: Exception) {
+            override fun onJsConfirm(
+              view: WebView?,
+              url: String?,
+              message: String?,
+              result: JsResult?,
+            ): Boolean {
+              if (result != null) {
+                jsDialogState = JsDialogState(message.orEmpty(), isConfirm = true, result = result)
+                return true
+              }
+              return super.onJsConfirm(view, url, message, result)
+            }
+
+            override fun onShowFileChooser(
+              webView: WebView?,
+              filePathCallback: ValueCallback<Array<Uri>>?,
+              fileChooserParams: FileChooserParams?,
+            ): Boolean {
               pendingFileCallback?.onReceiveValue(null)
-              pendingFileCallback = null
-              false
+              pendingFileCallback = filePathCallback
+              val mimeTypes =
+                fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
+                  ?: arrayOf("*/*")
+              return try {
+                fileChooserLauncher.launch(if (mimeTypes.isEmpty()) arrayOf("*/*") else mimeTypes)
+                true
+              } catch (_: Exception) {
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = null
+                false
+              }
             }
           }
-        }
 
-      bridge.updateCurrentUrl(launchTarget.url)
-      loadUrl(launchTarget.url)
-    }.also { webViewRef = it }
+        bridge.updateCurrentUrl(launchTarget.url)
+        loadUrl(launchTarget.url)
+      }
+      .also { webViewRef = it }
   }
 
   DisposableEffect(Unit) {
@@ -251,10 +279,23 @@ fun AuctionQuizApp(
     }
   }
 
+  LaunchedEffect(fcmToken, pageLoaded) {
+    val token = fcmToken
+    if (pageLoaded && !token.isNullOrBlank()) {
+      bridge.dispatchFcmToken(webView, token)
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
-        Lifecycle.Event.ON_RESUME -> webView.onResume()
+        Lifecycle.Event.ON_RESUME -> {
+          webView.onResume()
+          if (pageLoaded) {
+            val granted = QuizNotificationHelper.hasNotificationPermission(context)
+            bridge.dispatchPermissionChanged(webView, granted)
+          }
+        }
         Lifecycle.Event.ON_PAUSE -> webView.onPause()
         else -> Unit
       }

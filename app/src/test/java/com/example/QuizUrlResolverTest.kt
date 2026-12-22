@@ -49,10 +49,46 @@ class QuizUrlResolverTest {
   }
 
   @Test
+  fun extractTargetUrlFromData_supportsExpectedKeys() {
+    assertEquals(
+      "https://auction-quiz.unbone80.workers.dev/a",
+      QuizNotificationHelper.extractTargetUrlFromData(
+        mapOf("extra_target_url" to "https://auction-quiz.unbone80.workers.dev/a")
+      ),
+    )
+    assertEquals(
+      "https://auction-quiz.unbone80.workers.dev/b",
+      QuizNotificationHelper.extractTargetUrlFromData(
+        mapOf("url" to "https://auction-quiz.unbone80.workers.dev/b")
+      ),
+    )
+    assertEquals(
+      "https://auction-quiz.unbone80.workers.dev/c",
+      QuizNotificationHelper.extractTargetUrlFromData(
+        mapOf("link" to "https://auction-quiz.unbone80.workers.dev/c")
+      ),
+    )
+    assertEquals(
+      "https://auction-quiz.unbone80.workers.dev/d",
+      QuizNotificationHelper.extractTargetUrlFromData(
+        mapOf("targetUrl" to "https://auction-quiz.unbone80.workers.dev/d")
+      ),
+    )
+  }
+
+  @Test
   fun buildDeviceReadyScript_containsEventAndGlobalSnapshot() {
     val script = QuizWebBridge.buildDeviceReadyScript("""{"deviceId":"abc-123"}""")
     assertTrue(script.contains("window.__AUCTION_QUIZ_DEVICE__"))
     assertTrue(script.contains("auction-quiz-device-ready"))
     assertTrue(script.contains("abc-123"))
+  }
+
+  @Test
+  fun buildFcmTokenScript_containsEventNameAndTokenReference() {
+    val script = QuizWebBridge.buildFcmTokenScript("tok-xyz", """{"deviceId":"abc-123"}""")
+    assertTrue(script.contains("window.__AUCTION_QUIZ_DEVICE__"))
+    assertTrue(script.contains("auction-quiz-fcm-token"))
+    assertTrue(script.contains("tok-xyz"))
   }
 }

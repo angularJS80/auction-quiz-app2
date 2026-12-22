@@ -7,12 +7,13 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.example.data.DeviceIdentityStore
 import com.example.notifications.QuizNotificationHelper
-import org.json.JSONObject
 
 class QuizWebBridge(
   private val context: Context,
   private val identityStore: DeviceIdentityStore,
   private val onRequestNotificationPermission: () -> Unit,
+  private val onOpenNotificationSettings: () -> Unit,
+  private val onRefreshFcmToken: () -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -57,6 +58,26 @@ class QuizWebBridge(
     }
   }
 
+  @JavascriptInterface
+  fun openNotificationSettings() {
+    if (!currentOriginAllowed) return
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        onOpenNotificationSettings()
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun refreshFcmToken() {
+    if (!currentOriginAllowed) return
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        onRefreshFcmToken()
+      }
+    }
+  }
+
   fun dispatchDeviceReady(webView: WebView) {
     if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
     val infoJson =
@@ -72,8 +93,42 @@ class QuizWebBridge(
     webView.evaluateJavascript(buildPermissionChangedScript(granted, infoJson), null)
   }
 
+  fun dispatchFcmToken(webView: WebView, token: String) {
+    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
+    val infoJson =
+      identityStore
+        .getDeviceInfo(QuizNotificationHelper.hasNotificationPermission(context))
+        .toJsonString()
+    webView.evaluateJavascript(buildFcmTokenScript(token, infoJson), null)
+  }
+
   companion object {
     const val JS_INTERFACE_NAME = "AuctionQuizApp"
+
+    fun quoteJsonString(value: String): String {
+      val sb = StringBuilder(value.length + 2)
+      sb.append('"')
+      for (ch in value) {
+        when (ch) {
+          '\\' -> sb.append("\\\\")
+          '"' -> sb.append("\\\"")
+          '\b' -> sb.append("\\b")
+          '\u000C' -> sb.append("\\f")
+          '\n' -> sb.append("\\n")
+          '\r' -> sb.append("\\r")
+          '\t' -> sb.append("\\t")
+          else -> {
+            if (ch < ' ') {
+              sb.append("\\u%04x".format(ch.code))
+            } else {
+              sb.append(ch)
+            }
+          }
+        }
+      }
+      sb.append('"')
+      return sb.toString()
+    }
 
     fun buildDeviceReadyScript(infoJson: String): String {
       return """
@@ -86,18 +141,22 @@ class QuizWebBridge(
     }
 
     fun buildPermissionChangedScript(granted: Boolean, infoJson: String): String {
-      val detail =
-        JSONObject()
-          .apply {
-            put("granted", granted)
-            put("device", JSONObject(infoJson))
-          }
-          .toString()
       return """
         (function() {
-          var payload = $detail;
+          var payload = { granted: $granted, device: $infoJson };
           window.__AUCTION_QUIZ_DEVICE__ = payload.device;
           window.dispatchEvent(new CustomEvent('auction-quiz-permission-changed', { detail: payload }));
+        })();
+      """.trimIndent()
+    }
+
+    fun buildFcmTokenScript(token: String, infoJson: String): String {
+      val quotedToken = quoteJsonString(token)
+      return """
+        (function() {
+          var payload = { fcmToken: $quotedToken, device: $infoJson };
+          window.__AUCTION_QUIZ_DEVICE__ = payload.device;
+          window.dispatchEvent(new CustomEvent('auction-quiz-fcm-token', { detail: payload }));
         })();
       """.trimIndent()
     }

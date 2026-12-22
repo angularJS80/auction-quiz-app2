@@ -1,15 +1,21 @@
 package com.example.notifications
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.MainActivity
 import com.example.R
 import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
 
 object QuizNotificationHelper {
   const val QUIZ_HOST = "auction-quiz.unbone80.workers.dev"
@@ -17,6 +23,12 @@ object QuizNotificationHelper {
   const val CHANNEL_ID = "auction_quiz_notifications"
   const val EXTRA_FROM_NOTIFICATION = "extra_from_notification"
   const val EXTRA_TARGET_URL = "extra_target_url"
+
+  private const val KEY_URL = "url"
+  private const val KEY_LINK = "link"
+  private const val KEY_TARGET_URL = "targetUrl"
+
+  private val notificationIdCounter = AtomicInteger(1000)
 
   fun hasNotificationPermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -46,6 +58,63 @@ object QuizNotificationHelper {
     }
   }
 
+  @SuppressLint("MissingPermission")
+  fun showPushNotification(
+    context: Context,
+    title: String?,
+    body: String?,
+    rawTargetUrl: String?,
+  ): Boolean {
+    if (!hasNotificationPermission(context)) {
+      return false
+    }
+
+    ensureNotificationChannel(context)
+
+    val safeUrl = resolveSafeQuizUrl(rawTargetUrl)
+    val resolvedTitle =
+      title?.trim()?.takeIf { it.isNotEmpty() }
+        ?: context.getString(R.string.default_notification_title)
+    val resolvedBody = body?.trim().orEmpty()
+
+    val launchIntent =
+      Intent(context, MainActivity::class.java).apply {
+        flags =
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP
+        putExtra(EXTRA_FROM_NOTIFICATION, true)
+        putExtra(EXTRA_TARGET_URL, safeUrl)
+      }
+
+    val notificationId = notificationIdCounter.incrementAndGet()
+    val pendingIntent =
+      PendingIntent.getActivity(
+        context,
+        notificationId,
+        launchIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val builder =
+      NotificationCompat.Builder(context, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification_quiz)
+        .setColor(ContextCompat.getColor(context, R.color.notification_accent))
+        .setContentTitle(resolvedTitle)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+
+    if (resolvedBody.isNotEmpty()) {
+      builder.setContentText(resolvedBody)
+      builder.setStyle(NotificationCompat.BigTextStyle().bigText(resolvedBody))
+    }
+
+    NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+    return true
+  }
+
   fun isAllowedQuizOrigin(rawUrl: String?): Boolean {
     if (rawUrl.isNullOrBlank()) return false
     return try {
@@ -64,9 +133,20 @@ object QuizNotificationHelper {
     return if (isAllowedQuizOrigin(trimmed)) trimmed else QUIZ_URL
   }
 
+  fun extractTargetUrlFromData(data: Map<String, String>): String? {
+    return data[EXTRA_TARGET_URL]
+      ?: data[KEY_URL]
+      ?: data[KEY_LINK]
+      ?: data[KEY_TARGET_URL]
+  }
+
   fun extractTargetUrl(intent: Intent?): String? {
     if (intent == null) return null
-    val fromExtra = intent.getStringExtra(EXTRA_TARGET_URL)
+    val fromExtra =
+      intent.getStringExtra(EXTRA_TARGET_URL)
+        ?: intent.getStringExtra(KEY_URL)
+        ?: intent.getStringExtra(KEY_LINK)
+        ?: intent.getStringExtra(KEY_TARGET_URL)
     val fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
     val fromData = if (intent.action == Intent.ACTION_VIEW) intent.dataString else null
     val candidate = fromExtra ?: fromData

@@ -9,6 +9,8 @@
     <string name="dialog_cancel">취소</string>
 
     <!-- Notification Channel -->
+    <string name="default_notification_channel_id" translatable="false">auction_quiz_notifications</string>
+    <string name="default_notification_title">경매 퀴즈</string>
     <string name="notification_channel_name">경매 퀴즈 알림</string>
     <string name="notification_channel_description">경매 퀴즈 알림을 누르면 앱으로 바로 이동합니다.</string>
 </resources>

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import com.example.BuildConfig
+import com.google.firebase.FirebaseApp
 import java.util.UUID
 import org.json.JSONObject
 
@@ -17,6 +18,7 @@ data class DeviceIdentityInfo(
   val sdkInt: Int,
   val deviceModel: String,
   val fcmToken: String?,
+  val fcmConfigured: Boolean,
   val notificationPermission: String,
 ) {
   fun toJsonString(): String {
@@ -31,6 +33,7 @@ data class DeviceIdentityInfo(
         put("sdkInt", sdkInt)
         put("deviceModel", deviceModel)
         put("fcmToken", fcmToken ?: JSONObject.NULL)
+        put("fcmConfigured", fcmConfigured)
         put("notificationPermission", notificationPermission)
       }
       .toString()
@@ -56,12 +59,17 @@ class DeviceIdentityStore(private val context: Context) {
 
   fun getFcmToken(): String? = prefs.getString(KEY_FCM_TOKEN, null)?.takeIf { it.isNotBlank() }
 
-  /**
-   * Placeholder hook for future FirebaseMessagingService.onNewToken(token) integration.
-   */
   fun saveFcmToken(token: String?) {
     val sanitized = token?.trim()?.takeIf { it.isNotEmpty() }
     prefs.edit().putString(KEY_FCM_TOKEN, sanitized).apply()
+  }
+
+  fun isFirebaseConfigured(): Boolean {
+    return try {
+      FirebaseApp.getApps(context).isNotEmpty()
+    } catch (_: Exception) {
+      false
+    }
   }
 
   fun getDeviceInfo(hasNotificationPermission: Boolean): DeviceIdentityInfo {
@@ -74,6 +82,7 @@ class DeviceIdentityStore(private val context: Context) {
       sdkInt = Build.VERSION.SDK_INT,
       deviceModel = Build.MODEL ?: "",
       fcmToken = getFcmToken(),
+      fcmConfigured = isFirebaseConfigured(),
       notificationPermission = if (hasNotificationPermission) "granted" else "denied",
     )
   }
