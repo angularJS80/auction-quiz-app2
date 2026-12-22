@@ -14,6 +14,8 @@ class QuizWebBridge(
   private val onRequestNotificationPermission: () -> Unit,
   private val onOpenNotificationSettings: () -> Unit,
   private val onRefreshFcmToken: () -> Unit,
+  private val onSubscribeTopic: (String) -> Unit,
+  private val onUnsubscribeTopic: (String) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -78,6 +80,26 @@ class QuizWebBridge(
     }
   }
 
+  @JavascriptInterface
+  fun subscribeTopic(topic: String) {
+    if (!currentOriginAllowed) return
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        onSubscribeTopic(topic.trim())
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun unsubscribeTopic(topic: String) {
+    if (!currentOriginAllowed) return
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        onUnsubscribeTopic(topic.trim())
+      }
+    }
+  }
+
   fun dispatchDeviceReady(webView: WebView) {
     if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
     val infoJson =
@@ -100,6 +122,17 @@ class QuizWebBridge(
         .getDeviceInfo(QuizNotificationHelper.hasNotificationPermission(context))
         .toJsonString()
     webView.evaluateJavascript(buildFcmTokenScript(token, infoJson), null)
+  }
+
+  fun dispatchTopicResult(
+    webView: WebView,
+    action: String,
+    topic: String,
+    success: Boolean,
+    error: String? = null,
+  ) {
+    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
+    webView.evaluateJavascript(buildTopicResultScript(action, topic, success, error), null)
   }
 
   companion object {
@@ -157,6 +190,23 @@ class QuizWebBridge(
           var payload = { fcmToken: $quotedToken, device: $infoJson };
           window.__AUCTION_QUIZ_DEVICE__ = payload.device;
           window.dispatchEvent(new CustomEvent('auction-quiz-fcm-token', { detail: payload }));
+        })();
+      """.trimIndent()
+    }
+
+    fun buildTopicResultScript(
+      action: String,
+      topic: String,
+      success: Boolean,
+      error: String?,
+    ): String {
+      val quotedAction = quoteJsonString(action)
+      val quotedTopic = quoteJsonString(topic)
+      val errorJson = if (error == null) "null" else quoteJsonString(error)
+      return """
+        (function() {
+          var payload = { action: $quotedAction, topic: $quotedTopic, success: $success, error: $errorJson };
+          window.dispatchEvent(new CustomEvent('auction-quiz-topic-changed', { detail: payload }));
         })();
       """.trimIndent()
     }

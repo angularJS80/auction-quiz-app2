@@ -60,6 +60,50 @@ class AuctionQuizViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  fun subscribeTopic(topic: String, onResult: (Boolean, String?) -> Unit) {
+    updateTopicSubscription(topic = topic, subscribe = true, onResult = onResult)
+  }
+
+  fun unsubscribeTopic(topic: String, onResult: (Boolean, String?) -> Unit) {
+    updateTopicSubscription(topic = topic, subscribe = false, onResult = onResult)
+  }
+
+  private fun updateTopicSubscription(
+    topic: String,
+    subscribe: Boolean,
+    onResult: (Boolean, String?) -> Unit,
+  ) {
+    val sanitized = topic.trim()
+    if (!QuizNotificationHelper.isValidFcmTopic(sanitized)) {
+      onResult(false, "invalid_topic")
+      return
+    }
+    val app = getApplication<Application>()
+    try {
+      if (FirebaseApp.getApps(app).isEmpty()) {
+        onResult(false, "fcm_not_configured")
+        return
+      }
+      val task =
+        if (subscribe) {
+          FirebaseMessaging.getInstance().subscribeToTopic(sanitized)
+        } else {
+          FirebaseMessaging.getInstance().unsubscribeFromTopic(sanitized)
+        }
+      task.addOnCompleteListener { result ->
+        if (result.isSuccessful) {
+          onResult(true, null)
+        } else {
+          Log.w(TAG, "FCM topic update failed: $sanitized (subscribe=$subscribe)", result.exception)
+          onResult(false, result.exception?.message ?: "topic_update_failed")
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Firebase Messaging unavailable for topic: $sanitized", e)
+      onResult(false, e.message ?: "fcm_unavailable")
+    }
+  }
+
   companion object {
     private const val TAG = "AuctionQuizViewModel"
   }

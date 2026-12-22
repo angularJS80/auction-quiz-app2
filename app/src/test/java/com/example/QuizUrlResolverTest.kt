@@ -91,4 +91,29 @@ class QuizUrlResolverTest {
     assertTrue(script.contains("auction-quiz-fcm-token"))
     assertTrue(script.contains("tok-xyz"))
   }
+
+  @Test
+  fun isValidFcmTopic_acceptsValidAndRejectsInvalidNames() {
+    assertTrue(QuizNotificationHelper.isValidFcmTopic("daily_quiz_0900"))
+    assertTrue(QuizNotificationHelper.isValidFcmTopic("news-v1.0~test%20"))
+    assertFalse(QuizNotificationHelper.isValidFcmTopic(""))
+    assertFalse(QuizNotificationHelper.isValidFcmTopic("   "))
+    assertFalse(QuizNotificationHelper.isValidFcmTopic("invalid topic"))
+    assertFalse(QuizNotificationHelper.isValidFcmTopic("bad/topic"))
+    assertFalse(QuizNotificationHelper.isValidFcmTopic("한글토픽"))
+  }
+
+  @Test
+  fun buildTopicResultScript_escapesSpecialCharactersSafely() {
+    val script =
+      QuizWebBridge.buildTopicResultScript(
+        action = "subscribe",
+        topic = "daily_quiz",
+        success = false,
+        error = "failed: \"quota\"",
+      )
+    assertTrue(script.contains("auction-quiz-topic-changed"))
+    assertTrue(script.contains("\"daily_quiz\""))
+    assertTrue(script.contains("\\\"quota\\\""))
+  }
 }

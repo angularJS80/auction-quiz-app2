@@ -67,6 +67,9 @@ fun AuctionQuizApp(
 
   val permissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        viewModel.refreshFcmToken()
+      }
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, granted) }
     }
 
@@ -107,6 +110,20 @@ fun AuctionQuizApp(
           onRequestNotificationPermission = requestNotificationPermission,
           onOpenNotificationSettings = openNotificationSettings,
           onRefreshFcmToken = { viewModel.refreshFcmToken() },
+          onSubscribeTopic = { topic ->
+            viewModel.subscribeTopic(topic) { success, error ->
+              webViewRef?.let { view ->
+                bridgeRef?.dispatchTopicResult(view, "subscribe", topic, success, error)
+              }
+            }
+          },
+          onUnsubscribeTopic = { topic ->
+            viewModel.unsubscribeTopic(topic) { success, error ->
+              webViewRef?.let { view ->
+                bridgeRef?.dispatchTopicResult(view, "unsubscribe", topic, success, error)
+              }
+            }
+          },
         )
         .also { bridgeRef = it }
     }

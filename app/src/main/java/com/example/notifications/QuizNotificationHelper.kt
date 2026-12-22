@@ -115,6 +115,13 @@ object QuizNotificationHelper {
     return true
   }
 
+  private val FCM_TOPIC_REGEX = Regex("^[a-zA-Z0-9-_.~%]{1,900}$")
+
+  fun isValidFcmTopic(topic: String?): Boolean {
+    if (topic.isNullOrBlank()) return false
+    return FCM_TOPIC_REGEX.matches(topic.trim())
+  }
+
   fun isAllowedQuizOrigin(rawUrl: String?): Boolean {
     if (rawUrl.isNullOrBlank()) return false
     return try {
