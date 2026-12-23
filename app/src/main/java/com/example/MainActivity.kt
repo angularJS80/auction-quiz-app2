@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun handleLaunchIntent(intent: Intent?) {
-    val targetUrl = QuizNotificationHelper.extractTargetUrl(intent) ?: return
-    viewModel.openTargetUrl(targetUrl)
+    QuizNotificationHelper.extractPushMessage(intent)?.let(viewModel::handlePushMessage)
+      ?: QuizNotificationHelper.extractTargetUrl(intent)?.let(viewModel::openTargetUrl)
   }
 }

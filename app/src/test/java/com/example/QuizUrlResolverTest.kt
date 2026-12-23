@@ -93,6 +93,13 @@ class QuizUrlResolverTest {
   }
 
   @Test
+  fun buildPushMessageScript_containsEventNameAndPayload() {
+    val script = QuizWebBridge.buildPushMessageScript("""{"title":"오늘의 학습문제"}""")
+    assertTrue(script.contains("auction-quiz-push-received"))
+    assertTrue(script.contains("오늘의 학습문제"))
+  }
+
+  @Test
   fun isValidFcmTopic_acceptsValidAndRejectsInvalidNames() {
     assertTrue(QuizNotificationHelper.isValidFcmTopic("daily_quiz_0900"))
     assertTrue(QuizNotificationHelper.isValidFcmTopic("news-v1.0~test%20"))

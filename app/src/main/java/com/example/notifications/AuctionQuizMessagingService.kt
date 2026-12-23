@@ -19,6 +19,16 @@ class AuctionQuizMessagingService : FirebaseMessagingService() {
     val body = remoteMessage.notification?.body ?: data["body"] ?: data["message"]
     val rawUrl = QuizNotificationHelper.extractTargetUrlFromData(data)
 
+    PushMessageBus.publish(
+      PushMessage(
+        title = title,
+        body = body,
+        data = data,
+        targetUrl = rawUrl?.let(QuizNotificationHelper::resolveSafeQuizUrl),
+        source = PushMessage.Source.RECEIVED,
+      )
+    )
+
     if (title.isNullOrBlank() && body.isNullOrBlank()) {
       return
     }
@@ -27,6 +37,7 @@ class AuctionQuizMessagingService : FirebaseMessagingService() {
       context = applicationContext,
       title = title,
       body = body,
+      data = data,
       rawTargetUrl = rawUrl,
     )
   }

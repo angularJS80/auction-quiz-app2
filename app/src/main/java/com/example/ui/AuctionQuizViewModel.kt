@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import com.example.data.DeviceIdentityStore
 import com.example.notifications.FcmTokenBus
+import com.example.notifications.PushMessage
+import com.example.notifications.PushMessageBus
 import com.example.notifications.QuizNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -26,6 +28,7 @@ class AuctionQuizViewModel(application: Application) : AndroidViewModel(applicat
   val launchTarget: StateFlow<LaunchTarget> = _launchTarget.asStateFlow()
 
   val fcmToken: StateFlow<String?> = FcmTokenBus.tokenFlow
+  val pushMessage: StateFlow<PushMessage?> = PushMessageBus.messageFlow
 
   init {
     QuizNotificationHelper.ensureNotificationChannel(application)
@@ -36,6 +39,11 @@ class AuctionQuizViewModel(application: Application) : AndroidViewModel(applicat
   fun openTargetUrl(url: String) {
     val safeUrl = QuizNotificationHelper.resolveSafeQuizUrl(url)
     _launchTarget.update { current -> LaunchTarget(url = safeUrl, requestId = current.requestId + 1) }
+  }
+
+  fun handlePushMessage(message: PushMessage) {
+    PushMessageBus.publish(message)
+    message.targetUrl?.let(::openTargetUrl)
   }
 
   fun refreshFcmToken() {

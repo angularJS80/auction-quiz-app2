@@ -6,6 +6,7 @@ import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.example.data.DeviceIdentityStore
+import com.example.notifications.PushMessage
 import com.example.notifications.QuizNotificationHelper
 
 class QuizWebBridge(
@@ -146,6 +147,11 @@ class QuizWebBridge(
     webView.evaluateJavascript(buildFcmTokenScript(token, infoJson), null)
   }
 
+  fun dispatchPushMessage(webView: WebView, message: PushMessage) {
+    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
+    webView.evaluateJavascript(buildPushMessageScript(message.toJsonString()), null)
+  }
+
   fun dispatchTopicResult(
     webView: WebView,
     action: String,
@@ -212,6 +218,15 @@ class QuizWebBridge(
           var payload = { fcmToken: $quotedToken, device: $infoJson };
           window.__AUCTION_QUIZ_DEVICE__ = payload.device;
           window.dispatchEvent(new CustomEvent('auction-quiz-fcm-token', { detail: payload }));
+        })();
+      """.trimIndent()
+    }
+
+    fun buildPushMessageScript(messageJson: String): String {
+      return """
+        (function() {
+          var payload = $messageJson;
+          window.dispatchEvent(new CustomEvent('auction-quiz-push-received', { detail: payload }));
         })();
       """.trimIndent()
     }

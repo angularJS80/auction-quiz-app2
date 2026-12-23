@@ -50,6 +50,7 @@ fun AuctionQuizApp(
   val context = LocalContext.current
   val launchTarget by viewModel.launchTarget.collectAsStateWithLifecycle()
   val fcmToken by viewModel.fcmToken.collectAsStateWithLifecycle()
+  val pushMessage by viewModel.pushMessage.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   var progress by remember { mutableIntStateOf(0) }
@@ -62,6 +63,7 @@ fun AuctionQuizApp(
   var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pageLoaded by remember { mutableStateOf(false) }
+  var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
 
   val identityStore = remember(context) { DeviceIdentityStore(context) }
 
@@ -314,6 +316,14 @@ fun AuctionQuizApp(
     val token = fcmToken
     if (pageLoaded && !token.isNullOrBlank()) {
       bridge.dispatchFcmToken(webView, token)
+    }
+  }
+
+  LaunchedEffect(pushMessage, pageLoaded) {
+    val message = pushMessage
+    if (pageLoaded && message != null && message.id != lastDispatchedPushMessageId) {
+      bridge.dispatchPushMessage(webView, message)
+      lastDispatchedPushMessageId = message.id
     }
   }
 

@@ -43,3 +43,85 @@ export function reloadNativeApp() {
   window.AuctionQuizApp?.reloadApp();
 }
 ```
+
+## FCM 푸시 메시지 수신 (React)
+
+앱이 FCM 푸시를 받으면 WebView는 `auction-quiz-push-received` 브라우저 이벤트를 발행합니다. 앱이 열려 있는 상태에서 메시지를 받는 경우와 사용자가 Android 알림을 탭해 앱을 연 경우 모두 동일한 이벤트를 받습니다.
+
+### 이벤트 데이터 형식
+
+```ts
+type AuctionQuizPushMessage = {
+  id: string;
+  title: string | null;
+  body: string | null;
+  data: Record<string, string>;
+  targetUrl: string | null;
+  source: 'received' | 'notification_tap';
+};
+```
+
+- `source: 'received'`: 앱 프로세스가 실행 중일 때 FCM을 수신했습니다.
+- `source: 'notification_tap'`: 사용자가 Android 알림을 탭하여 앱을 열었습니다.
+- `targetUrl`: FCM `data`의 `extra_target_url`, `url`, `link`, `targetUrl` 중 하나입니다. 보안을 위해 `https://auction-quiz.unbone80.workers.dev` 주소만 전달됩니다.
+- `data`: FCM에서 보낸 모든 `data` 필드입니다.
+
+### React Hook 예시
+
+```tsx
+import { useEffect } from 'react';
+
+type AuctionQuizPushMessage = {
+  id: string;
+  title: string | null;
+  body: string | null;
+  data: Record<string, string>;
+  targetUrl: string | null;
+  source: 'received' | 'notification_tap';
+};
+
+export function useAuctionQuizPush(
+  onPush: (message: AuctionQuizPushMessage) => void,
+) {
+  useEffect(() => {
+    const handlePush = (event: Event) => {
+      const message = (event as CustomEvent<AuctionQuizPushMessage>).detail;
+      onPush(message);
+    };
+
+    window.addEventListener('auction-quiz-push-received', handlePush);
+    return () => {
+      window.removeEventListener('auction-quiz-push-received', handlePush);
+    };
+  }, [onPush]);
+}
+```
+
+사용 예시입니다.
+
+```tsx
+useAuctionQuizPush((message) => {
+  console.log('네이티브 푸시 수신:', message);
+
+  if (message.source === 'notification_tap' && message.targetUrl) {
+    // 필요하다면 targetUrl 또는 data 값을 기준으로 React 라우팅/상태 처리를 수행합니다.
+  }
+});
+```
+
+### 권장 FCM data 메시지
+
+`data` 필드에 제목, 본문, 앱 내 이동 URL 및 웹앱에서 필요한 추가 값을 함께 보냅니다.
+
+```json
+{
+  "token": "FCM_DEVICE_TOKEN",
+  "data": {
+    "title": "오늘의 학습문제",
+    "body": "365경매퀴즈 문제를 풀어보세요.",
+    "targetUrl": "https://auction-quiz.unbone80.workers.dev/daily",
+    "quizId": "20261223",
+    "type": "daily_quiz"
+  }
+}
+```

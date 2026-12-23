@@ -16,6 +16,7 @@ import com.example.MainActivity
 import com.example.R
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 
 object QuizNotificationHelper {
   const val QUIZ_HOST = "auction-quiz.unbone80.workers.dev"
@@ -23,6 +24,9 @@ object QuizNotificationHelper {
   const val CHANNEL_ID = "auction_quiz_notifications"
   const val EXTRA_FROM_NOTIFICATION = "extra_from_notification"
   const val EXTRA_TARGET_URL = "extra_target_url"
+  const val EXTRA_PUSH_TITLE = "extra_push_title"
+  const val EXTRA_PUSH_BODY = "extra_push_body"
+  const val EXTRA_PUSH_DATA = "extra_push_data"
 
   private const val KEY_URL = "url"
   private const val KEY_LINK = "link"
@@ -63,6 +67,7 @@ object QuizNotificationHelper {
     context: Context,
     title: String?,
     body: String?,
+    data: Map<String, String>,
     rawTargetUrl: String?,
   ): Boolean {
     if (!hasNotificationPermission(context)) {
@@ -85,6 +90,9 @@ object QuizNotificationHelper {
             Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(EXTRA_FROM_NOTIFICATION, true)
         putExtra(EXTRA_TARGET_URL, safeUrl)
+        putExtra(EXTRA_PUSH_TITLE, title)
+        putExtra(EXTRA_PUSH_BODY, body)
+        putExtra(EXTRA_PUSH_DATA, JSONObject(data).toString())
       }
 
     val notificationId = notificationIdCounter.incrementAndGet()
@@ -162,5 +170,28 @@ object QuizNotificationHelper {
       fromNotification -> QUIZ_URL
       else -> null
     }
+  }
+
+  fun extractPushMessage(intent: Intent?): PushMessage? {
+    if (intent?.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false) != true) return null
+    val rawData = intent.getStringExtra(EXTRA_PUSH_DATA)
+    val data = mutableMapOf<String, String>()
+    try {
+      val json = JSONObject(rawData ?: "{}")
+      val keys = json.keys()
+      while (keys.hasNext()) {
+        val key = keys.next()
+        data[key] = json.optString(key)
+      }
+    } catch (_: Exception) {
+    }
+    val rawTargetUrl = extractTargetUrlFromData(data) ?: intent.getStringExtra(EXTRA_TARGET_URL)
+    return PushMessage(
+      title = intent.getStringExtra(EXTRA_PUSH_TITLE),
+      body = intent.getStringExtra(EXTRA_PUSH_BODY),
+      data = data,
+      targetUrl = rawTargetUrl?.let(::resolveSafeQuizUrl),
+      source = PushMessage.Source.NOTIFICATION_TAP,
+    )
   }
 }
