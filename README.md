@@ -111,7 +111,7 @@ useAuctionQuizPush((message) => {
 
 ### 권장 FCM data 메시지
 
-`data` 필드에 제목, 본문, 앱 내 이동 URL 및 웹앱에서 필요한 추가 값을 함께 보냅니다.
+`data` 필드에 제목, 본문, 앱 내 이동 URL 및 웹앱에서 필요한 추가 값을 함께 보내는 **data-only FCM 메시지**를 사용하세요. FCM 최상위 `notification` 필드를 함께 보내면 앱이 백그라운드/종료 상태일 때 Android 시스템이 메시지를 직접 처리하여 WebView 이벤트 전달이 보장되지 않습니다.
 
 ```json
 {
