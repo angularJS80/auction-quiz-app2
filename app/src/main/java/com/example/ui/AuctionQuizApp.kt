@@ -104,6 +104,15 @@ fun AuctionQuizApp(
     }
   }
 
+  val reloadWebApp: () -> Unit = {
+    webViewRef?.let { webView ->
+      hasLoadError = false
+      webView.clearCache(true)
+      webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+      webView.reload()
+    }
+  }
+
   val bridge =
     remember(identityStore) {
       QuizWebBridge(
@@ -112,6 +121,7 @@ fun AuctionQuizApp(
           onRequestNotificationPermission = requestNotificationPermission,
           onOpenNotificationSettings = openNotificationSettings,
           onExitApp = onExitApp,
+          onReloadApp = reloadWebApp,
           onRefreshFcmToken = { viewModel.refreshFcmToken() },
           onSubscribeTopic = { topic ->
             viewModel.subscribeTopic(topic) { success, error ->
@@ -179,6 +189,7 @@ fun AuctionQuizApp(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+              view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
               bridge.updateCurrentUrl(url)
               pageLoaded = true
               isLoading = false
