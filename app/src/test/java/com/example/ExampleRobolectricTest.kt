@@ -13,9 +13,9 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
   @Test
-  fun `app name matches Korean auction quiz label`() {
+  fun `app name matches 365 auction quiz label`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("경매 퀴즈", appName)
+    assertEquals("365경매퀴즈", appName)
   }
 }

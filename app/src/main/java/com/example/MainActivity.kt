@@ -20,7 +20,14 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     handleLaunchIntent(intent)
 
-    setContent { AuctionQuizTheme { AuctionQuizApp(viewModel = viewModel) } }
+    setContent {
+      AuctionQuizTheme {
+        AuctionQuizApp(
+          viewModel = viewModel,
+          onExitApp = { finishAndRemoveTask() },
+        )
+      }
+    }
   }
 
   override fun onNewIntent(intent: Intent) {

@@ -1,16 +1,22 @@
 <resources>
-    <string name="app_name">경매 퀴즈</string>
+    <string name="app_name">365경매퀴즈</string>
 
     <!-- WebView & Offline State -->
-    <string name="quiz_title">경매 퀴즈</string>
+    <string name="quiz_title">365경매퀴즈</string>
     <string name="offline_title">퀴즈 페이지를 불러올 수 없어요</string>
     <string name="offline_description">인터넷 연결을 확인한 뒤 다시 시도해 주세요.</string>
     <string name="offline_retry">다시 시도</string>
     <string name="dialog_cancel">취소</string>
 
+    <!-- Notification Permission Prompt -->
+    <string name="notification_permission_title">학습문제 알림</string>
+    <string name="notification_permission_description">365경매퀴즈의 학습문제 알림을 받으세요.</string>
+    <string name="notification_permission_confirm">예</string>
+    <string name="notification_permission_dismiss">아니오</string>
+
     <!-- Notification Channel -->
     <string name="default_notification_channel_id" translatable="false">auction_quiz_notifications</string>
-    <string name="default_notification_title">경매 퀴즈</string>
-    <string name="notification_channel_name">경매 퀴즈 알림</string>
-    <string name="notification_channel_description">경매 퀴즈 알림을 누르면 앱으로 바로 이동합니다.</string>
+    <string name="default_notification_title">365경매퀴즈</string>
+    <string name="notification_channel_name">365경매퀴즈 알림</string>
+    <string name="notification_channel_description">365경매퀴즈 알림을 누르면 앱으로 바로 이동합니다.</string>
 </resources>

@@ -56,8 +56,11 @@ fun QuizWebViewScreen(
   canGoBack: Boolean,
   hasLoadError: Boolean,
   jsDialogState: JsDialogState?,
+  showNotificationPermissionPrompt: Boolean,
   onClearErrorAndReload: () -> Unit,
   onDismissJsDialog: () -> Unit,
+  onConfirmNotificationPermission: () -> Unit,
+  onDismissNotificationPermission: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(enabled = canGoBack) { webView.goBack() }
@@ -175,6 +178,24 @@ fun QuizWebViewScreen(
         } else {
           null
         },
+    )
+  }
+
+  if (showNotificationPermissionPrompt) {
+    AlertDialog(
+      onDismissRequest = onDismissNotificationPermission,
+      title = { Text(text = stringResource(R.string.notification_permission_title)) },
+      text = { Text(text = stringResource(R.string.notification_permission_description)) },
+      confirmButton = {
+        TextButton(onClick = onConfirmNotificationPermission) {
+          Text(text = stringResource(R.string.notification_permission_confirm))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = onDismissNotificationPermission) {
+          Text(text = stringResource(R.string.notification_permission_dismiss))
+        }
+      },
     )
   }
 }

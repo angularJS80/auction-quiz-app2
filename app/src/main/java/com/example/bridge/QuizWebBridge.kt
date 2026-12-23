@@ -13,6 +13,7 @@ class QuizWebBridge(
   private val identityStore: DeviceIdentityStore,
   private val onRequestNotificationPermission: () -> Unit,
   private val onOpenNotificationSettings: () -> Unit,
+  private val onExitApp: () -> Unit,
   private val onRefreshFcmToken: () -> Unit,
   private val onSubscribeTopic: (String) -> Unit,
   private val onUnsubscribeTopic: (String) -> Unit,
@@ -66,6 +67,16 @@ class QuizWebBridge(
     mainHandler.post {
       if (currentOriginAllowed) {
         onOpenNotificationSettings()
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun exitApp() {
+    if (!currentOriginAllowed) return
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        onExitApp()
       }
     }
   }

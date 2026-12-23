@@ -44,6 +44,7 @@ import com.example.ui.screens.QuizWebViewScreen
 @Composable
 fun AuctionQuizApp(
   viewModel: AuctionQuizViewModel,
+  onExitApp: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -58,6 +59,7 @@ fun AuctionQuizApp(
   var jsDialogState by remember { mutableStateOf<JsDialogState?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+  var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pageLoaded by remember { mutableStateOf(false) }
 
@@ -78,7 +80,7 @@ fun AuctionQuizApp(
       if (QuizNotificationHelper.hasNotificationPermission(context)) {
         webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
       } else {
-        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        showNotificationPermissionPrompt = true
       }
     } else {
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
@@ -109,6 +111,7 @@ fun AuctionQuizApp(
           identityStore = identityStore,
           onRequestNotificationPermission = requestNotificationPermission,
           onOpenNotificationSettings = openNotificationSettings,
+          onExitApp = onExitApp,
           onRefreshFcmToken = { viewModel.refreshFcmToken() },
           onSubscribeTopic = { topic ->
             viewModel.subscribeTopic(topic) { success, error ->
@@ -135,7 +138,7 @@ fun AuctionQuizApp(
         !QuizNotificationHelper.hasNotificationPermission(context)
     ) {
       hasRequestedNotificationPermission = true
-      permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      requestNotificationPermission()
     }
   }
 
@@ -328,6 +331,7 @@ fun AuctionQuizApp(
     canGoBack = canGoBack,
     hasLoadError = hasLoadError,
     jsDialogState = jsDialogState,
+    showNotificationPermissionPrompt = showNotificationPermissionPrompt,
     onClearErrorAndReload = {
       hasLoadError = false
       if (webView.url.isNullOrBlank()) {
@@ -338,6 +342,14 @@ fun AuctionQuizApp(
       }
     },
     onDismissJsDialog = { jsDialogState = null },
+    onConfirmNotificationPermission = {
+      showNotificationPermissionPrompt = false
+      permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    },
+    onDismissNotificationPermission = {
+      showNotificationPermissionPrompt = false
+      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
+    },
     modifier = modifier.fillMaxSize(),
   )
 }
