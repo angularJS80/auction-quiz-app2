@@ -36,7 +36,7 @@ jobs:
 
       - name: Decode release keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.AUCTION_QUIZ_KEYSTORE }}
         run: |
           mkdir -p app
           echo "$KEYSTORE_B64" | base64 -d > app/auction_quiz.jks
