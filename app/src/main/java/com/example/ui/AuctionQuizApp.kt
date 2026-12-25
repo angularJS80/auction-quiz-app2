@@ -34,6 +34,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.bridge.AdEventListener
+import com.example.bridge.AdMobBridge
 import com.example.bridge.QuizWebBridge
 import com.example.data.DeviceIdentityStore
 import com.example.notifications.QuizNotificationHelper
@@ -115,6 +117,29 @@ fun AuctionQuizApp(
     }
   }
 
+  var adMobBridgeRef by remember { mutableStateOf<AdMobBridge?>(null) }
+
+  val adMobBridge =
+    remember(context) {
+      AdMobBridge(
+        adEventListener =
+          object : AdEventListener {
+            override fun onShowInterstitial(placement: String) {
+              // TODO: Delegate to your AdMob Interstitial Ad Manager
+              // Example: AdManager.showInterstitial(context, placement) { success -> ... }
+              webViewRef?.let { adMobBridgeRef?.dispatchAdEvent("interstitial", placement, "shown") }
+            }
+
+            override fun onShowRewarded(placement: String) {
+              // TODO: Delegate to your AdMob Rewarded Ad Manager
+              // Example: AdManager.showRewarded(context, placement) { rewarded -> ... }
+              webViewRef?.let { adMobBridgeRef?.dispatchAdEvent("rewarded", placement, "rewarded") }
+            }
+          },
+        getWebView = { webViewRef },
+      ).also { adMobBridgeRef = it }
+    }
+
   val bridge =
     remember(identityStore) {
       QuizWebBridge(
@@ -179,11 +204,13 @@ fun AuctionQuizApp(
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
         addJavascriptInterface(bridge, QuizWebBridge.JS_INTERFACE_NAME)
+        addJavascriptInterface(adMobBridge, AdMobBridge.JS_INTERFACE_NAME)
 
         webViewClient =
           object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
               bridge.updateCurrentUrl(url)
+              adMobBridge.updateCurrentUrl(url)
               pageLoaded = false
               isLoading = true
               hasLoadError = false
@@ -193,6 +220,7 @@ fun AuctionQuizApp(
             override fun onPageFinished(view: WebView?, url: String?) {
               view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
               bridge.updateCurrentUrl(url)
+              adMobBridge.updateCurrentUrl(url)
               pageLoaded = true
               isLoading = false
               canGoBack = view?.canGoBack() ?: false
