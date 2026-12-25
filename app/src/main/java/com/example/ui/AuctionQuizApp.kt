@@ -34,6 +34,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ads.AdMobManager
+import com.example.ads.findActivity
 import com.example.bridge.AdEventListener
 import com.example.bridge.AdMobBridge
 import com.example.bridge.QuizWebBridge
@@ -117,23 +119,44 @@ fun AuctionQuizApp(
     }
   }
 
+  val adMobManager = remember { AdMobManager() }
   var adMobBridgeRef by remember { mutableStateOf<AdMobBridge?>(null) }
 
   val adMobBridge =
-    remember(context) {
+    remember(context, adMobManager) {
       AdMobBridge(
         adEventListener =
           object : AdEventListener {
             override fun onShowInterstitial(placement: String) {
-              // TODO: Delegate to your AdMob Interstitial Ad Manager
-              // Example: AdManager.showInterstitial(context, placement) { success -> ... }
-              webViewRef?.let { adMobBridgeRef?.dispatchAdEvent("interstitial", placement, "shown") }
+              val activity = context.findActivity()
+              if (activity == null) {
+                adMobBridgeRef?.dispatchAdEvent(
+                  "interstitial",
+                  placement,
+                  "failed_to_show",
+                  "Host activity unavailable.",
+                )
+                return
+              }
+              adMobManager.showInterstitial(activity) { status, error ->
+                adMobBridgeRef?.dispatchAdEvent("interstitial", placement, status, error)
+              }
             }
 
             override fun onShowRewarded(placement: String) {
-              // TODO: Delegate to your AdMob Rewarded Ad Manager
-              // Example: AdManager.showRewarded(context, placement) { rewarded -> ... }
-              webViewRef?.let { adMobBridgeRef?.dispatchAdEvent("rewarded", placement, "rewarded") }
+              val activity = context.findActivity()
+              if (activity == null) {
+                adMobBridgeRef?.dispatchAdEvent(
+                  "rewarded",
+                  placement,
+                  "failed_to_show",
+                  "Host activity unavailable.",
+                )
+                return
+              }
+              adMobManager.showRewarded(activity) { status, error ->
+                adMobBridgeRef?.dispatchAdEvent("rewarded", placement, status, error)
+              }
             }
           },
         getWebView = { webViewRef },
@@ -169,6 +192,7 @@ fun AuctionQuizApp(
     }
 
   LaunchedEffect(Unit) {
+    adMobManager.initialize(context)
     if (
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         !hasRequestedNotificationPermission &&
@@ -324,6 +348,7 @@ fun AuctionQuizApp(
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
       webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME)
+      webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME)
       webView.destroy()
       webViewRef = null
     }

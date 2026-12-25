@@ -125,3 +125,155 @@ useAuctionQuizPush((message) => {
   }
 }
 ```
+
+## AdMob 광고 ID & Android 프로젝트/앱 ID 설정 가이드
+
+> **현재 상태**: Google Mobile Ads SDK(`play-services-ads:25.6.0`) 연동, **Google 공식 테스트 ID**(`.env.example`), `AndroidManifest.xml` `${ADMOB_APP_ID}`, `AdMobManager.kt`, WebView 브리지(`window.AuctionQuizAds`)까지 모두 연결되어 있습니다.  
+> 실제 서비스 ID로 바꿀 때는 Git에 올라가지 않는 `.env` 파일(또는 GitHub Actions Secrets)에만 실제 ID를 입력하세요. (`.env`는 `.gitignore`에 이미 등록되어 있습니다.)
+
+### 한눈에 보기
+
+| 항목 | 현재 값 / 상태 | 수정할 파일 위치 | 형식 / 비고 |
+| --- | --- | --- | --- |
+| **Android `applicationId`** (앱 고유 패키지 ID) | `"com.auctionquiz.app"` | `app/build.gradle.kts` (`defaultConfig.applicationId`) | Play 스토어·Firebase·AdMob 앱 등록 ID와 반드시 일치 |
+| **Kotlin `namespace`** | `"com.example"` | `app/build.gradle.kts` (`android.namespace`) | 소스/리소스 내부 네임스페이스. `applicationId` 변경 시 **바꿀 필요 없음** |
+| **Firebase 프로젝트 ID / 패키지 매칭** | 미포함 (파일 없을 때 경고만 출력) | `app/google-services.json` (또는 GitHub Secret `GOOGLE_SERVICES_JSON` base64) | JSON 내부 `project_id`와 `android_client_info.package_name` 확인 |
+| **AdMob 앱 ID** | 테스트 ID 적용됨 (`.env.example`) | `.env` → `app/src/main/AndroidManifest.xml` (`${ADMOB_APP_ID}`) | **`~` 포함** 형식 (`ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY`) |
+| **AdMob 광고 단위 ID** (전면/보상형/배너 등) | 테스트 ID 적용됨 (`.env.example`) | `.env` → `BuildConfig.ADMOB_*` → `AdMobManager.kt` | **`/` 포함** 형식 (`ca-app-pub-XXXXXXXXXXXXXXXX/YYYYYYYYYY`) |
+| **웹앱 도메인 / 딥링크** (도메인 변경 시만) | `auction-quiz.unbone80.workers.dev` | `QuizNotificationHelper.kt` (`QUIZ_HOST`), `app/src/main/AndroidManifest.xml` (`<data android:host>`) | 두 곳이 다르면 브리지 보안 차단 및 딥링크 미동작 |
+
+---
+
+### 1. Android 프로젝트/패키지 ID (`applicationId`)
+
+`app/build.gradle.kts`에서 아래 값을 앱의 고유 패키지 ID로 관리합니다.
+
+```kotlin
+android {
+  namespace = "com.example" // 내부 코드용, 유지 가능
+
+  defaultConfig {
+    applicationId = "com.auctionquiz.app" // Play Console / Firebase / AdMob 기준 ID
+  }
+}
+```
+
+`applicationId`를 변경한다면 아래 외부 콘솔과 파일도 모두 같은 값으로 맞춰야 합니다.
+
+1. **Google Play Console** 앱 패키지 이름
+2. **Firebase Console** Android 앱 패키지 이름 → 새 `google-services.json` 재다운로드
+3. **AdMob Console** Android 앱 등록 패키지 이름
+
+### 2. Firebase 프로젝트 ID / FCM 연동
+
+- 로컬 빌드: Firebase Console에서 내려받은 파일을 `app/google-services.json` 경로에 배치합니다.
+- GitHub Actions 빌드 (`.github/workflows/build-apk.yml`, `.github/workflows/release.yml`): `google-services.json` 내용을 **base64**로 인코딩해 저장소 Secret `GOOGLE_SERVICES_JSON`에 등록합니다.
+- 확인 포인트:
+  - `project_info.project_id`가 사용하려는 Firebase 프로젝트인지 확인
+  - `client[].client_info.android_client_info.package_name`이 `applicationId`(`com.auctionquiz.app`)와 일치하는지 확인
+- 현재 `app/build.gradle.kts`에 `missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN`이 설정되어 있어, 파일이 없어도 빌드 자체는 통과하지만 실제 FCM 토큰 발급/수신은 동작하지 않습니다.
+
+### 3. Google Mobile Ads SDK 의존성 (적용 완료)
+
+`gradle/libs.versions.toml`과 `app/build.gradle.kts`에 이미 추가되어 있습니다.
+
+```toml
+# gradle/libs.versions.toml
+[versions]
+playServicesAds = "25.6.0"
+
+[libraries]
+play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
+```
+
+```kotlin
+// app/build.gradle.kts
+implementation(libs.play.services.ads)
+```
+
+### 4. `.env` / `.env.example`로 AdMob ID 분리 관리 (테스트 ID 적용 완료)
+
+이 프로젝트는 `app/build.gradle.kts`에 Secrets Gradle Plugin(`propertiesFileName = ".env"`, `defaultPropertiesFileName = ".env.example"`)과 `buildConfig = true`가 이미 설정되어 있습니다.
+
+1. **`.env.example`** (Git 커밋용, **Google 공식 테스트 ID**가 이미 입력됨):
+
+```dotenv
+ADMOB_APP_ID=ca-app-pub-3940256099942544~3347511713
+ADMOB_BANNER_AD_UNIT_ID=ca-app-pub-3940256099942544/6300978111
+ADMOB_INTERSTITIAL_AD_UNIT_ID=ca-app-pub-3940256099942544/1033173712
+ADMOB_REWARDED_AD_UNIT_ID=ca-app-pub-3940256099942544/5224354917
+ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID=ca-app-pub-3940256099942544/5354046379
+ADMOB_APP_OPEN_AD_UNIT_ID=ca-app-pub-3940256099942544/9257395921
+ADMOB_NATIVE_AD_UNIT_ID=ca-app-pub-3940256099942544/2247696110
+```
+
+2. **`.env`** (로컬 전용, `.gitignore`에 포함되어 Git에 올라가지 않음):  
+   `.env.example`을 복사해 `.env`를 만들고 **실제 AdMob ID 5개**를 채워 넣습니다.
+
+3. **GitHub Actions CI/CD 빌드 시**:  
+   저장소 Secrets에 동일한 값을 등록하고, 빌드 스텝 전에 `.env` 파일을 생성하도록 워크플로우에 추가하면 코드에 ID를 적지 않고도 릴리스 빌드에 주입할 수 있습니다.
+
+> **참고**: AdMob ID 자체는 APK 안에 포함되는 클라이언트 식별자이지만, Git 저장소에 테스트 ID만 두고 `.env`/Secrets로 분리해 두면 개발 중 실수로 실광고에 테스트 클릭을 발생시키는 일을 막고 관리하기가 훨씬 깔끔합니다.
+
+### 5. `AndroidManifest.xml`에 AdMob 앱 ID (`~` 형식) (적용 완료)
+
+`app/src/main/AndroidManifest.xml`의 `<application>` 태그 안에 아래 `<meta-data>`가 이미 추가되어 있습니다.
+
+```xml
+<meta-data
+    android:name="com.google.android.gms.ads.APPLICATION_ID"
+    android:value="${ADMOB_APP_ID}" />
+```
+
+- Secrets Gradle Plugin이 `.env`(없으면 `.env.example`)의 `ADMOB_APP_ID`를 `${ADMOB_APP_ID}` 자리표시자에 자동 주입합니다.
+- 앱 ID는 반드시 **`~`(물결표)** 형식이어야 합니다. 광고 단위 ID(`/` 슬래시)를 넣으면 앱 실행 시 즉시 크래시가 발생합니다.
+
+### 6. 광고 매니저 & `AdMobBridge` 연결 (적용 완료)
+
+`app/src/main/java/com/example/ads/AdMobManager.kt`가 `BuildConfig`에서 각 광고 단위 ID를 읽어 로드/표시합니다.
+
+```kotlin
+val interstitialAdUnitId = BuildConfig.ADMOB_INTERSTITIAL_AD_UNIT_ID
+val rewardedAdUnitId = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID
+```
+
+연결 위치:
+- **`app/src/main/java/com/example/ui/AuctionQuizApp.kt`**의 `AdEventListener`:
+  - `onShowInterstitial(placement)` → `adMobManager.showInterstitial(activity)` 호출 후 결과를 `dispatchAdEvent("interstitial", placement, status, error)`로 전달 (`loaded`, `shown`, `dismissed`, `busy`, `failed_to_load`, `failed_to_show`)
+  - `onShowRewarded(placement)` → `adMobManager.showRewarded(activity)` 호출 후 결과를 `dispatchAdEvent("rewarded", placement, status, error)`로 전달 (`loaded`, `shown`, `rewarded`, `dismissed`, `busy`, `failed_to_load`, `failed_to_show`)
+- 현재 `AdMobBridge`는 **전면(`showInterstitial`)**과 **보상형(`showRewarded`)** 두 가지 요청만 정의되어 있습니다.
+  - **배너 / 앱 오프닝 / 보상형 전면 / 네이티브**도 사용하려면:
+    - 앱 오프닝·보상형 전면: `AdMobBridge.kt`의 `AdEventListener`에 `@JavascriptInterface` 메서드를 추가하고 `buildAdEventScript`의 이벤트 이름을 확장
+    - 배너/네이티브: `QuizWebViewScreen.kt`에서 `AndroidView(factory = { AdView(it) })` 같은 Compose 영역으로 배치(또는 웹뷰 요청에 따라 표시/숨김 토글)
+
+### 7. 웹앱 광고 브리지 (`window.AuctionQuizAds`)
+
+`https://auction-quiz.unbone80.workers.dev`에서 열린 페이지에서만 동작합니다.
+
+```js
+// 광고 요청
+window.AuctionQuizAds?.showInterstitial('quiz_finish');
+window.AuctionQuizAds?.showRewarded('hint_unlock');
+
+// 결과 이벤트 수신 (개별 이벤트 또는 통합 이벤트 중 선택)
+window.addEventListener('auction-quiz-interstitial', (e) => {
+  console.log(e.detail); // { type, placement, status, error }
+});
+window.addEventListener('auction-quiz-rewarded', (e) => {
+  console.log(e.detail); // { type, placement, status, error }
+});
+window.addEventListener('auction-quiz-ad-event', (e) => {
+  console.log(e.detail); // { type, placement, status, error }
+});
+```
+
+### 8. 출시 전 체크리스트
+
+- [x] `app/build.gradle.kts`의 `applicationId`가 `com.auctionquiz.app`으로 설정됨
+- [x] `gradle/libs.versions.toml` 및 `app/build.gradle.kts`에 `play-services-ads:25.6.0` 추가됨
+- [x] `.env.example`에 **Google 공식 테스트 ID** 입력됨
+- [x] `app/src/main/AndroidManifest.xml`에 `${ADMOB_APP_ID}` `<meta-data>` 추가됨
+- [x] `AdMobManager.kt` 및 `AuctionQuizApp.kt`의 `AdEventListener` 연결됨 (`MobileAds.initialize` 포함)
+- [ ] `app/google-services.json`(또는 GitHub Secret `GOOGLE_SERVICES_JSON`)의 `project_id`와 `package_name` 일치 확인
+- [ ] `.env`(또는 GitHub Secrets)에 **실제 AdMob ID 5개** 입력 (앱 ID `~` 형식, 광고 단위 ID `/` 형식 확인)
+- [ ] `.github/workflows/release.yml` 사용 시 키스토어 환경변수 이름 확인: `app/build.gradle.kts`는 `KEYSTORE_PATH`를 읽지만 현재 `release.yml`은 `KEYSTORE_FILE`을 넘기고 있으므로 릴리스 빌드 전에 이름을 맞춰야 합니다.
