@@ -1,4 +1,4 @@
-package com.example.notifications
+package com.auctionquiz.app.notifications
 
 import java.util.UUID
 import org.json.JSONObject

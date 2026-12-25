@@ -1,4 +1,4 @@
-package com.example
+package com.auctionquiz.app
 
 import android.content.Intent
 import android.os.Bundle
@@ -6,10 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.example.notifications.QuizNotificationHelper
-import com.example.ui.AuctionQuizApp
-import com.example.ui.AuctionQuizViewModel
-import com.example.ui.theme.AuctionQuizTheme
+import com.auctionquiz.app.notifications.QuizNotificationHelper
+import com.auctionquiz.app.ui.AuctionQuizApp
+import com.auctionquiz.app.ui.AuctionQuizViewModel
+import com.auctionquiz.app.ui.theme.AuctionQuizTheme
 
 class MainActivity : ComponentActivity() {
 

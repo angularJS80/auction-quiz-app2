@@ -1,6 +1,6 @@
-package com.example.notifications
+package com.auctionquiz.app.notifications
 
-import com.example.data.DeviceIdentityStore
+import com.auctionquiz.app.data.DeviceIdentityStore
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 

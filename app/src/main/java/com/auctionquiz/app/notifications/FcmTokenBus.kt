@@ -1,4 +1,4 @@
-package com.example.notifications
+package com.auctionquiz.app.notifications
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

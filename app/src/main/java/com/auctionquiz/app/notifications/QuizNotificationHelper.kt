@@ -1,4 +1,4 @@
-package com.example.notifications
+package com.auctionquiz.app.notifications
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -12,8 +12,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
+import com.auctionquiz.app.MainActivity
+import com.auctionquiz.app.R
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject

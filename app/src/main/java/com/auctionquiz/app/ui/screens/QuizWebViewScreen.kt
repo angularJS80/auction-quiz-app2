@@ -1,4 +1,4 @@
-package com.example.ui.screens
+package com.auctionquiz.app.ui.screens
 
 import android.webkit.JsResult
 import android.webkit.WebView
@@ -40,7 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.R
+import com.auctionquiz.app.R
 
 data class JsDialogState(
   val message: String,

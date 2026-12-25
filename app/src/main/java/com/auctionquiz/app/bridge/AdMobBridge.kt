@@ -1,10 +1,10 @@
-package com.example.bridge
+package com.auctionquiz.app.bridge
 
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import com.example.notifications.QuizNotificationHelper
+import com.auctionquiz.app.notifications.QuizNotificationHelper
 
 interface AdEventListener {
   fun onShowInterstitial(placement: String)

@@ -1,9 +1,9 @@
-package com.example.ads
+package com.auctionquiz.app.ads
 
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import com.example.BuildConfig
+import com.auctionquiz.app.BuildConfig
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback

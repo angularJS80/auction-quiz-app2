@@ -1,4 +1,4 @@
-package com.example
+package com.auctionquiz.app
 
 import org.junit.Assert.*
 import org.junit.Test

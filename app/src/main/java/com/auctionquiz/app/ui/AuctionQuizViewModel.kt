@@ -1,13 +1,13 @@
-package com.example.ui
+package com.auctionquiz.app.ui
 
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
-import com.example.data.DeviceIdentityStore
-import com.example.notifications.FcmTokenBus
-import com.example.notifications.PushMessage
-import com.example.notifications.PushMessageBus
-import com.example.notifications.QuizNotificationHelper
+import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.notifications.FcmTokenBus
+import com.auctionquiz.app.notifications.PushMessage
+import com.auctionquiz.app.notifications.PushMessageBus
+import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.flow.MutableStateFlow

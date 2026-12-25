@@ -1,9 +1,9 @@
-package com.example.data
+package com.auctionquiz.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import com.example.BuildConfig
+import com.auctionquiz.app.BuildConfig
 import com.google.firebase.FirebaseApp
 import java.util.UUID
 import org.json.JSONObject

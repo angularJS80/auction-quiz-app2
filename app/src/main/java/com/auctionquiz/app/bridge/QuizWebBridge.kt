@@ -1,13 +1,13 @@
-package com.example.bridge
+package com.auctionquiz.app.bridge
 
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import com.example.data.DeviceIdentityStore
-import com.example.notifications.PushMessage
-import com.example.notifications.QuizNotificationHelper
+import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.notifications.PushMessage
+import com.auctionquiz.app.notifications.QuizNotificationHelper
 
 class QuizWebBridge(
   private val context: Context,

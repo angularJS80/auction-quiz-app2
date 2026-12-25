@@ -1,4 +1,4 @@
-package com.example.ui
+package com.auctionquiz.app.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -34,15 +34,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ads.AdMobManager
-import com.example.ads.findActivity
-import com.example.bridge.AdEventListener
-import com.example.bridge.AdMobBridge
-import com.example.bridge.QuizWebBridge
-import com.example.data.DeviceIdentityStore
-import com.example.notifications.QuizNotificationHelper
-import com.example.ui.screens.JsDialogState
-import com.example.ui.screens.QuizWebViewScreen
+import com.auctionquiz.app.ads.AdMobManager
+import com.auctionquiz.app.ads.findActivity
+import com.auctionquiz.app.bridge.AdEventListener
+import com.auctionquiz.app.bridge.AdMobBridge
+import com.auctionquiz.app.bridge.QuizWebBridge
+import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.notifications.QuizNotificationHelper
+import com.auctionquiz.app.ui.screens.JsDialogState
+import com.auctionquiz.app.ui.screens.QuizWebViewScreen
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable

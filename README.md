@@ -136,7 +136,7 @@ useAuctionQuizPush((message) => {
 | 항목 | 현재 값 / 상태 | 수정할 파일 위치 | 형식 / 비고 |
 | --- | --- | --- | --- |
 | **Android `applicationId`** (앱 고유 패키지 ID) | `"com.auctionquiz.app"` | `app/build.gradle.kts` (`defaultConfig.applicationId`) | Play 스토어·Firebase·AdMob 앱 등록 ID와 반드시 일치 |
-| **Kotlin `namespace`** | `"com.example"` | `app/build.gradle.kts` (`android.namespace`) | 소스/리소스 내부 네임스페이스. `applicationId` 변경 시 **바꿀 필요 없음** |
+| **Kotlin `namespace` / 패키지** | `"com.auctionquiz.app"` | `app/build.gradle.kts` (`android.namespace`) | `applicationId`와 동일하게 통일됨 |
 | **Firebase 프로젝트 ID / 패키지 매칭** | 미포함 (파일 없을 때 경고만 출력) | `app/google-services.json` (또는 GitHub Secret `GOOGLE_SERVICES_JSON` base64) | JSON 내부 `project_id`와 `android_client_info.package_name` 확인 |
 | **AdMob 앱 ID** | 테스트 ID 적용됨 (`.env.example`) | `.env` → `app/src/main/AndroidManifest.xml` (`${ADMOB_APP_ID}`) | **`~` 포함** 형식 (`ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY`) |
 | **AdMob 광고 단위 ID** (전면/보상형/배너 등) | 테스트 ID 적용됨 (`.env.example`) | `.env` → `BuildConfig.ADMOB_*` → `AdMobManager.kt` | **`/` 포함** 형식 (`ca-app-pub-XXXXXXXXXXXXXXXX/YYYYYYYYYY`) |
@@ -144,13 +144,13 @@ useAuctionQuizPush((message) => {
 
 ---
 
-### 1. Android 프로젝트/패키지 ID (`applicationId`)
+### 1. Android 프로젝트/패키지 ID (`applicationId` / `namespace`)
 
-`app/build.gradle.kts`에서 아래 값을 앱의 고유 패키지 ID로 관리합니다.
+`app/build.gradle.kts`에서 아래 두 값을 모두 `com.auctionquiz.app`으로 맞춰 관리합니다.
 
 ```kotlin
 android {
-  namespace = "com.example" // 내부 코드용, 유지 가능
+  namespace = "com.auctionquiz.app"
 
   defaultConfig {
     applicationId = "com.auctionquiz.app" // Play Console / Firebase / AdMob 기준 ID
@@ -230,7 +230,7 @@ ADMOB_NATIVE_AD_UNIT_ID=ca-app-pub-3940256099942544/2247696110
 
 ### 6. 광고 매니저 & `AdMobBridge` 연결 (적용 완료)
 
-`app/src/main/java/com/example/ads/AdMobManager.kt`가 `BuildConfig`에서 각 광고 단위 ID를 읽어 로드/표시합니다.
+`app/src/main/java/com/auctionquiz/app/ads/AdMobManager.kt`가 `BuildConfig`에서 각 광고 단위 ID를 읽어 로드/표시합니다.
 
 ```kotlin
 val interstitialAdUnitId = BuildConfig.ADMOB_INTERSTITIAL_AD_UNIT_ID
@@ -238,7 +238,7 @@ val rewardedAdUnitId = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID
 ```
 
 연결 위치:
-- **`app/src/main/java/com/example/ui/AuctionQuizApp.kt`**의 `AdEventListener`:
+- **`app/src/main/java/com/auctionquiz/app/ui/AuctionQuizApp.kt`**의 `AdEventListener`:
   - `onShowInterstitial(placement)` → `adMobManager.showInterstitial(activity)` 호출 후 결과를 `dispatchAdEvent("interstitial", placement, status, error)`로 전달 (`loaded`, `shown`, `dismissed`, `busy`, `failed_to_load`, `failed_to_show`)
   - `onShowRewarded(placement)` → `adMobManager.showRewarded(activity)` 호출 후 결과를 `dispatchAdEvent("rewarded", placement, status, error)`로 전달 (`loaded`, `shown`, `rewarded`, `dismissed`, `busy`, `failed_to_load`, `failed_to_show`)
 - 현재 `AdMobBridge`는 **전면(`showInterstitial`)**과 **보상형(`showRewarded`)** 두 가지 요청만 정의되어 있습니다.

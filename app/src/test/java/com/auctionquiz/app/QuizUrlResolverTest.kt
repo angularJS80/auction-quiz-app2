@@ -1,7 +1,7 @@
-package com.example
+package com.auctionquiz.app
 
-import com.example.bridge.QuizWebBridge
-import com.example.notifications.QuizNotificationHelper
+import com.auctionquiz.app.bridge.QuizWebBridge
+import com.auctionquiz.app.notifications.QuizNotificationHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
