@@ -272,6 +272,56 @@ useAuctionQuizPush((message) => {
 }
 ```
 
+## 웹앱 초기화 완료 신호 (`onWebAppReady`)
+
+웹앱은 인증 세션 확인과 초기 화면 렌더링(로그인 모달 또는 초기 퀴즈 문항 로드 완료 + 페인트)이 끝난 시점에 네이티브에 완료 신호를 1회 전달합니다.
+
+> **주의**: 초기 로딩 중 WebView는 브라우저 레이아웃과 `requestAnimationFrame`이 정상 동작하도록 `View.GONE` 대신 **`View.INVISIBLE`** 상태로 시작하며, `onWebAppReady` 호출(또는 6초 타임아웃 폴백) 시점에 자동으로 `View.VISIBLE`로 전환됩니다.
+
+### 사용 가능한 JavaScript 인터페이스 및 이벤트
+
+1. **JavaScript 브리지 메서드 (권장)**:
+   - `window.AuctionQuizApp.onWebAppReady(payloadJson)`
+   - 호환 별칭: `window.AuctionQuizApp.onWebReady(payloadJson)`, `window.AuctionQuizApp.hideLoading()`
+2. **DOM CustomEvent**:
+   - `window` 객체에 `"auction-quiz-web-ready"` 이벤트 발행 (`event.detail`에 페이로드 전달)
+3. **상태 조회용 전역 객체/함수**:
+   - `window.__AUCTION_QUIZ_WEB_READY__` (완료 전 `undefined`, 완료 후 페이로드 객체)
+   - `window.isAuctionQuizWebReady()` → `boolean`
+4. **자동 타임아웃 안전 폴백**:
+   - 네트워크 지연 등으로 6초 이상 신호가 오지 않을 경우, 네이티브에서 자동으로 `stage: "timeout"` 페이로드와 함께 WebView를 화면에 표시합니다.
+
+### 프론트엔드 연동 예시 (React)
+
+```ts
+export function notifyWebAppReady(stage = 'ready', extraData = {}) {
+  const payload = JSON.stringify({ stage, timestamp: Date.now(), ...extraData });
+
+  // 1. 네이티브 브리지 호출 (선택한 별칭 사용 가능)
+  window.AuctionQuizApp?.onWebAppReady?.(payload);
+
+  // 2. 전역 상태 및 CustomEvent 동시 처리
+  window.__AUCTION_QUIZ_WEB_READY__ = { stage, ...extraData };
+  window.dispatchEvent(
+    new CustomEvent('auction-quiz-web-ready', {
+      detail: window.__AUCTION_QUIZ_WEB_READY__,
+    }),
+  );
+}
+
+// 초기화 완료 시점 호출 예시
+useEffect(() => {
+  if (authReady && !anonIssuing && quizLoaded) {
+    // 2프레임 페인트 보장 후 호출
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        notifyWebAppReady('quiz_ready');
+      });
+    });
+  }
+}, [authReady, anonIssuing, quizLoaded]);
+```
+
 ## AdMob 광고 ID & Android 프로젝트/앱 ID 설정 가이드
 
 > **현재 상태**: Google Mobile Ads SDK(`play-services-ads:25.6.0`) 연동, **Google 공식 테스트 ID**(`.env.example`), `AndroidManifest.xml` `${ADMOB_APP_ID}`, `AdMobManager.kt`, WebView 브리지(`window.AuctionQuizAds`)까지 모두 연결되어 있습니다.  

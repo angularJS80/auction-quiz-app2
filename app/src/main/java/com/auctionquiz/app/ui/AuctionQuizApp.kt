@@ -70,6 +70,7 @@ fun AuctionQuizApp(
   var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pageLoaded by remember { mutableStateOf(false) }
+  var webReady by remember { mutableStateOf(false) }
   var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
   var lastDispatchedNetworkStatus by remember { mutableStateOf<NetworkStatus?>(null) }
 
@@ -192,7 +193,13 @@ fun AuctionQuizApp(
             }
           },
         )
-        .also { bridgeRef = it }
+        .also {
+          bridgeRef = it
+          it.onWebAppReadyCallback = { _ ->
+            webReady = true
+            webViewRef?.visibility = android.view.View.VISIBLE
+          }
+        }
     }
 
   LaunchedEffect(Unit) {
@@ -216,6 +223,7 @@ fun AuctionQuizApp(
   val webView = remember {
     WebView(context)
       .apply {
+        visibility = android.view.View.INVISIBLE
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = true
@@ -252,6 +260,7 @@ fun AuctionQuizApp(
               isLoading = false
               if (view != null) {
                 bridge.dispatchDeviceReady(view)
+                bridge.injectWebReadyReceiver(view)
                 val currentNetwork = NetworkMonitor.getCurrentStatus(context)
                 lastDispatchedNetworkStatus = currentNetwork
                 bridge.dispatchNetworkStatus(
@@ -390,8 +399,25 @@ fun AuctionQuizApp(
     if (launchTarget.requestId != lastLoadedRequestId) {
       lastLoadedRequestId = launchTarget.requestId
       hasLoadError = false
+      webReady = false
+      webView.visibility = android.view.View.INVISIBLE
       bridge.updateCurrentUrl(launchTarget.url)
       webView.loadUrl(launchTarget.url)
+    }
+  }
+
+  // Safety fallback: if onWebAppReady is not called within 6 seconds, reveal WebView automatically
+  LaunchedEffect(launchTarget.requestId, pageLoaded) {
+    if (pageLoaded && !webReady) {
+      kotlinx.coroutines.delay(6000)
+      if (!webReady) {
+        webReady = true
+        webView.visibility = android.view.View.VISIBLE
+        webView.evaluateJavascript(
+          "window.__AUCTION_QUIZ_WEB_READY__ = window.__AUCTION_QUIZ_WEB_READY__ || {stage:'timeout'}; window.dispatchEvent(new CustomEvent('auction-quiz-web-ready', {detail: window.__AUCTION_QUIZ_WEB_READY__}));",
+          null,
+        )
+      }
     }
   }
 

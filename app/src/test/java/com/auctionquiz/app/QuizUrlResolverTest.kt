@@ -168,4 +168,15 @@ class QuizUrlResolverTest {
     assertTrue(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_TIMEOUT))
     assertFalse(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_BAD_URL))
   }
+
+  @Test
+  fun buildWebReadyReceiverScript_containsReadyApiAndEventNames() {
+    val script = QuizWebBridge.buildWebReadyReceiverScript()
+    assertTrue(script.contains("__AUCTION_QUIZ_WEB_READY__"))
+    assertTrue(script.contains("onWebAppReady"))
+    assertTrue(script.contains("onWebReady"))
+    assertTrue(script.contains("hideLoading"))
+    assertTrue(script.contains("isAuctionQuizWebReady"))
+    assertTrue(script.contains("auction-quiz-web-ready"))
+  }
 }
