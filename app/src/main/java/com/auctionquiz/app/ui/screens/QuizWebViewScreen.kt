@@ -233,20 +233,12 @@ private fun StartupLoadingOverlay(
   ) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
       modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
     ) {
-      FlyingHouseBookLoadingBar(
-        progress = progress,
-        isHtmlLoading = isHtmlLoading,
-        contentDescriptionText = stringResource(R.string.loading_logo_content_description),
-      )
-
-      Spacer(modifier = Modifier.height(6.dp))
-
       Text(
         text = stringResource(R.string.app_name),
-        style = MaterialTheme.typography.titleLarge,
+        style = MaterialTheme.typography.headlineMedium,
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.Center,
       )
@@ -257,6 +249,26 @@ private fun StartupLoadingOverlay(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
       )
+
+      Spacer(modifier = Modifier.height(4.dp))
+
+      val indicatorModifier =
+        Modifier.width(180.dp).height(4.dp).clip(RoundedCornerShape(percent = 50))
+      if (isHtmlLoading) {
+        LinearProgressIndicator(
+          progress = { progress / 100f },
+          modifier = indicatorModifier,
+          color = MaterialTheme.colorScheme.secondary,
+          trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+      } else {
+        LinearProgressIndicator(
+          modifier = indicatorModifier,
+          color = MaterialTheme.colorScheme.secondary,
+          trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+      }
     }
   }
 }
+
