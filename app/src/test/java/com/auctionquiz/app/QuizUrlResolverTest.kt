@@ -170,13 +170,19 @@ class QuizUrlResolverTest {
   }
 
   @Test
-  fun buildWebReadyReceiverScript_containsReadyApiAndEventNames() {
+  fun buildWebReadyReceiverScript_definesIsAuctionQuizWebReady() {
     val script = QuizWebBridge.buildWebReadyReceiverScript()
     assertTrue(script.contains("__AUCTION_QUIZ_WEB_READY__"))
-    assertTrue(script.contains("onWebAppReady"))
-    assertTrue(script.contains("onWebReady"))
-    assertTrue(script.contains("hideLoading"))
+    assertTrue(script.contains("isAuctionQuizWebReady"))
+  }
+
+  @Test
+  fun buildWebAppReadySyncScript_setsGlobalAndDispatchesEventSafely() {
+    val script = QuizWebBridge.buildWebAppReadySyncScript("""{"stage":"quiz_ready"}""")
+    assertTrue(script.contains("window.__AUCTION_QUIZ_WEB_READY__"))
     assertTrue(script.contains("isAuctionQuizWebReady"))
     assertTrue(script.contains("auction-quiz-web-ready"))
+    assertTrue(script.contains("quiz_ready"))
+    assertTrue(script.contains("if (window.__AUCTION_QUIZ_WEB_READY__) return;"))
   }
 }

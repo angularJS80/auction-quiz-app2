@@ -31,3 +31,16 @@ val DarkOutline = Color(0xFF334155)
 
 val ErrorRed = Color(0xFFDC2626)
 val ErrorRedLight = Color(0xFFFEE2E2)
+
+// App icon illustration palette (ic_auction_quiz_fg)
+val IconOutline = Color(0xFF130D24)
+val IconBookPurple = Color(0xFF6B2D5C)
+val IconBookPurpleLight = Color(0xFF833D72)
+val IconPageWhite = Color(0xFFFFFFFF)
+val IconPageShadow = Color(0xFFE3E5EC)
+val IconHouseWall = Color(0xFFFFE5B8)
+val IconHouseWallShade = Color(0xFFF6C697)
+val IconHouseRoof = Color(0xFFF26659)
+val IconHouseRoofHighlight = Color(0xFFFF867A)
+val IconCloudBlue = Color(0xFFDCEEFF)
+

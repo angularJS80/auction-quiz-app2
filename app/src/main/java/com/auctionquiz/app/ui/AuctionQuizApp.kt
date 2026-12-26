@@ -118,6 +118,9 @@ fun AuctionQuizApp(
   val reloadWebApp: () -> Unit = {
     webViewRef?.let { webView ->
       hasLoadError = false
+      webReady = false
+      webView.visibility = android.view.View.INVISIBLE
+      bridgeRef?.resetWebAppReady()
       webView.clearCache(true)
       webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
       webView.reload()
@@ -195,9 +198,12 @@ fun AuctionQuizApp(
         )
         .also {
           bridgeRef = it
-          it.onWebAppReadyCallback = { _ ->
+          it.onWebAppReadyCallback = { payloadJson ->
             webReady = true
-            webViewRef?.visibility = android.view.View.VISIBLE
+            webViewRef?.let { view ->
+              view.visibility = android.view.View.VISIBLE
+              it.dispatchWebAppReadySync(view, payloadJson)
+            }
           }
         }
     }
@@ -401,22 +407,20 @@ fun AuctionQuizApp(
       hasLoadError = false
       webReady = false
       webView.visibility = android.view.View.INVISIBLE
+      bridge.resetWebAppReady()
       bridge.updateCurrentUrl(launchTarget.url)
       webView.loadUrl(launchTarget.url)
     }
   }
 
-  // Safety fallback: if onWebAppReady is not called within 6 seconds, reveal WebView automatically
-  LaunchedEffect(launchTarget.requestId, pageLoaded) {
-    if (pageLoaded && !webReady) {
+  // Safety fallback: if onWebAppReady is not called within 6 seconds after page load, reveal WebView
+  LaunchedEffect(launchTarget.requestId, pageLoaded, hasLoadError) {
+    if (pageLoaded && !webReady && !hasLoadError) {
       kotlinx.coroutines.delay(6000)
-      if (!webReady) {
+      if (!webReady && !hasLoadError) {
         webReady = true
         webView.visibility = android.view.View.VISIBLE
-        webView.evaluateJavascript(
-          "window.__AUCTION_QUIZ_WEB_READY__ = window.__AUCTION_QUIZ_WEB_READY__ || {stage:'timeout'}; window.dispatchEvent(new CustomEvent('auction-quiz-web-ready', {detail: window.__AUCTION_QUIZ_WEB_READY__}));",
-          null,
-        )
+        bridge.dispatchWebAppReadySync(webView, """{"stage":"timeout"}""")
       }
     }
   }
@@ -530,11 +534,15 @@ fun AuctionQuizApp(
     webView = webView,
     progress = progress,
     isLoading = isLoading,
+    webReady = webReady,
     hasLoadError = hasLoadError,
     jsDialogState = jsDialogState,
     showNotificationPermissionPrompt = showNotificationPermissionPrompt,
     onClearErrorAndReload = {
       hasLoadError = false
+      webReady = false
+      webView.visibility = android.view.View.INVISIBLE
+      bridge.resetWebAppReady()
       if (webView.url.isNullOrBlank()) {
         bridge.updateCurrentUrl(QuizNotificationHelper.QUIZ_URL)
         webView.loadUrl(QuizNotificationHelper.QUIZ_URL)

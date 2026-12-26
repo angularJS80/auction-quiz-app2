@@ -2,6 +2,10 @@ package com.auctionquiz.app.ui.screens
 
 import android.webkit.JsResult
 import android.webkit.WebView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.auctionquiz.app.R
+import com.auctionquiz.app.ui.components.FlyingHouseBookLoadingBar
 
 data class JsDialogState(
   val message: String,
@@ -52,6 +57,7 @@ fun QuizWebViewScreen(
   webView: WebView,
   progress: Int,
   isLoading: Boolean,
+  webReady: Boolean,
   hasLoadError: Boolean,
   jsDialogState: JsDialogState?,
   showNotificationPermissionPrompt: Boolean,
@@ -73,12 +79,24 @@ fun QuizWebViewScreen(
       modifier = Modifier.fillMaxSize().testTag("auction_quiz_webview"),
     )
 
-    if (isLoading && progress in 1..99) {
+    if (webReady && isLoading && progress in 1..99) {
       LinearProgressIndicator(
         progress = { progress / 100f },
         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp),
         color = MaterialTheme.colorScheme.secondary,
         trackColor = MaterialTheme.colorScheme.surfaceVariant,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = !webReady && !hasLoadError,
+      enter = EnterTransition.None,
+      exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      StartupLoadingOverlay(
+        progress = progress,
+        isHtmlLoading = isLoading && progress in 1..99,
       )
     }
 
@@ -193,5 +211,52 @@ fun QuizWebViewScreen(
         }
       },
     )
+  }
+}
+
+@Composable
+private fun StartupLoadingOverlay(
+  progress: Int,
+  isHtmlLoading: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val statusMessageRes =
+    if (isHtmlLoading) R.string.loading_status_message else R.string.loading_preparing_message
+
+  Box(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)
+        .testTag("startup_loading_overlay"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+    ) {
+      FlyingHouseBookLoadingBar(
+        progress = progress,
+        isHtmlLoading = isHtmlLoading,
+        contentDescriptionText = stringResource(R.string.loading_logo_content_description),
+      )
+
+      Spacer(modifier = Modifier.height(6.dp))
+
+      Text(
+        text = stringResource(R.string.app_name),
+        style = MaterialTheme.typography.titleLarge,
+        color = MaterialTheme.colorScheme.onBackground,
+        textAlign = TextAlign.Center,
+      )
+
+      Text(
+        text = stringResource(statusMessageRes),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+      )
+    }
   }
 }

@@ -137,8 +137,12 @@ class QuizWebBridge(
     onWebAppReady(null)
   }
 
-  private var webAppReadyInvoked = false
+  @Volatile private var webAppReadyInvoked = false
   var onWebAppReadyCallback: ((String?) -> Unit)? = null
+
+  fun resetWebAppReady() {
+    webAppReadyInvoked = false
+  }
 
   private fun onWebAppReadyInternal(payloadJson: String?) {
     if (webAppReadyInvoked) return
@@ -209,6 +213,11 @@ class QuizWebBridge(
   fun injectWebReadyReceiver(webView: WebView) {
     if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
     webView.evaluateJavascript(buildWebReadyReceiverScript(), null)
+  }
+
+  fun dispatchWebAppReadySync(webView: WebView, payloadJson: String?) {
+    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
+    webView.evaluateJavascript(buildWebAppReadySyncScript(payloadJson), null)
   }
 
   fun dispatchNetworkStatus(
@@ -351,33 +360,38 @@ class QuizWebBridge(
     fun buildWebReadyReceiverScript(): String {
       return """
         (function() {
+          if (typeof window.isAuctionQuizWebReady !== 'function') {
+            window.isAuctionQuizWebReady = function() {
+              return Boolean(window.__AUCTION_QUIZ_WEB_READY__);
+            };
+          }
+        })();
+      """.trimIndent()
+    }
+
+    fun buildWebAppReadySyncScript(payloadJson: String?): String {
+      val qRaw = quoteJsonString(payloadJson.orEmpty())
+      return """
+        (function() {
+          if (typeof window.isAuctionQuizWebReady !== 'function') {
+            window.isAuctionQuizWebReady = function() {
+              return Boolean(window.__AUCTION_QUIZ_WEB_READY__);
+            };
+          }
           if (window.__AUCTION_QUIZ_WEB_READY__) return;
-          var originalOnReady = window.onWebAppReady || window.onWebReady || window.hideLoading;
-          var intercepted = false;
-          function notifyReady(payload) {
-            if (intercepted) return;
-            intercepted = true;
-            var payloadStr = payload ? (typeof payload === 'string' ? payload : JSON.stringify(payload)) : '{"stage":"ready"}';
-            window.__AUCTION_QUIZ_WEB_READY__ = payload ? (typeof payload === 'string' ? tryParse(payload) : payload) : {stage:"ready"};
+          var raw = $qRaw;
+          var parsed;
+          if (!raw) {
+            parsed = { stage: 'ready' };
+          } else {
             try {
-              if (window.AuctionQuizApp && typeof window.AuctionQuizApp.onWebAppReady === 'function') {
-                window.AuctionQuizApp.onWebAppReady(payloadStr);
-              }
-            } catch(e) {}
-            window.dispatchEvent(new CustomEvent('auction-quiz-web-ready', { detail: window.__AUCTION_QUIZ_WEB_READY__ }));
+              parsed = JSON.parse(raw);
+            } catch (e) {
+              parsed = { stage: 'ready', raw: raw };
+            }
           }
-          function tryParse(str) {
-            try { return JSON.parse(str); } catch(e) { return { stage: "ready", raw: str }; }
-          }
-          window.isAuctionQuizWebReady = function() {
-            return Boolean(window.__AUCTION_QUIZ_WEB_READY__);
-          };
-          if (originalOnReady && typeof originalOnReady === 'function') {
-            try {
-              var bound = originalOnReady;
-              // we do not override directly to avoid infinite loops if web app calls native bridge
-            } catch(e) {}
-          }
+          window.__AUCTION_QUIZ_WEB_READY__ = parsed;
+          window.dispatchEvent(new CustomEvent('auction-quiz-web-ready', { detail: parsed }));
         })();
       """.trimIndent()
     }
