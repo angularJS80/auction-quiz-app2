@@ -1,6 +1,9 @@
 package com.auctionquiz.app
 
+import android.webkit.WebViewClient
 import com.auctionquiz.app.bridge.QuizWebBridge
+import com.auctionquiz.app.network.NetworkMonitor
+import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,5 +125,47 @@ class QuizUrlResolverTest {
     assertTrue(script.contains("auction-quiz-topic-changed"))
     assertTrue(script.contains("\"daily_quiz\""))
     assertTrue(script.contains("\\\"quota\\\""))
+  }
+
+  @Test
+  fun buildBackPressedScript_checksBothWebBackCallbacks() {
+    val script = QuizWebBridge.buildBackPressedScript()
+    assertTrue(script.contains("window.AuctionQuizBackHandler"))
+    assertTrue(script.contains("onBackPressed"))
+    assertTrue(script.contains("window.onAndroidBackPressed"))
+    assertTrue(script.contains("return false;"))
+  }
+
+  @Test
+  fun buildNetworkStatusScript_dispatchesChangedAndUnavailableWhenRequested() {
+    val offlineJson =
+      NetworkStatus(online = false, networkType = "none")
+        .toJsonString(
+          reason = "web_error",
+          errorCode = -2,
+          errorDescription = "ERR_NAME_NOT_RESOLVED",
+          failingUrl = "https://auction-quiz.unbone80.workers.dev/api/quiz",
+        )
+    val offlineScript = QuizWebBridge.buildNetworkStatusScript(offlineJson, emitUnavailable = true)
+    assertTrue(offlineScript.contains("window.__AUCTION_QUIZ_NETWORK__"))
+    assertTrue(offlineScript.contains("auction-quiz-network-changed"))
+    assertTrue(offlineScript.contains("auction-quiz-network-unavailable"))
+    assertTrue(offlineScript.contains("\"online\":false"))
+    assertTrue(offlineScript.contains("\"errorCode\":-2"))
+
+    val onlineJson =
+      NetworkStatus(online = true, networkType = "wifi").toJsonString(reason = "connectivity_changed")
+    val onlineScript = QuizWebBridge.buildNetworkStatusScript(onlineJson, emitUnavailable = false)
+    assertTrue(onlineScript.contains("auction-quiz-network-changed"))
+    assertFalse(onlineScript.contains("auction-quiz-network-unavailable"))
+    assertTrue(onlineScript.contains("\"networkType\":\"wifi\""))
+  }
+
+  @Test
+  fun isNetworkErrorCode_matchesConnectivityFailures() {
+    assertTrue(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_HOST_LOOKUP))
+    assertTrue(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_CONNECT))
+    assertTrue(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_TIMEOUT))
+    assertFalse(NetworkMonitor.isNetworkErrorCode(WebViewClient.ERROR_BAD_URL))
   }
 }

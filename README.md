@@ -44,6 +44,152 @@ export function reloadNativeApp() {
 }
 ```
 
+### Android 뒤로가기 (Back 버튼) 연동
+
+Android `OnBackPressedDispatcher`는 뒤로가기 입력 시 먼저 웹앱 콜백을 호출하고, 웹에서 처리하지 않은 경우(`false`)에만 네이티브 기본 동작(`webView.goBack()` 또는 액티비티 종료)을 수행합니다.
+
+1. 네이티브 호출 순서:
+   - `window.AuctionQuizBackHandler?.onBackPressed?.()` (우선 호출)
+   - 없을 경우 `window.onAndroidBackPressed?.()` (폴백 호출)
+2. 반환값 규칙 (`boolean`):
+   - `true`: 웹에서 모달 닫기, 뷰 전환, "한 번 더 누르면 종료" 안내 등을 이미 처리함 → 네이티브 `goBack()`·`finish()` 건너뜀
+   - `false`(또는 핸들러 미등록): 네이티브 기본 동작 실행 (`webView.canGoBack()`이면 이전 페이지 이동, 아니면 액티비티 종료)
+3. 루트 화면 2회 입력 종료:
+   - 루트 화면에서 2초 내 2회 입력 시 웹에서 `window.AuctionQuizApp?.exitApp()`을 호출하면 액티비티가 즉시 종료됩니다.
+
+```ts
+// useAndroidBackListener 예시 (이미 구현된 구조 기준)
+window.AuctionQuizBackHandler = {
+  onBackPressed: () => {
+    if (hasOpenModal) {
+      closeModal();
+      return true;
+    }
+    if (canPopInnerView) {
+      popInnerView();
+      return true;
+    }
+    // 루트에서 1회 입력 시 토스트 표시 후 true 반환,
+    // 2초 내 2회 입력 시 window.AuctionQuizApp?.exitApp() 호출 후 true 반환
+    return false;
+  },
+};
+```
+
+## 네트워크 사용불가 / 연결 상태 이벤트 (React)
+
+Android 앱은 `ConnectivityManager`로 기기의 인터넷 연결 상태를 실시간 감지하며, WebView 리소스/API 네트워크 오류(`ERROR_HOST_LOOKUP`, `ERROR_CONNECT`, `ERROR_TIMEOUT` 등) 발생 시에도 웹앱에 이벤트를 전달합니다.
+
+> 첫 진입부터 인터넷이 아예 안 되어 페이지 자체를 불러오지 못한 경우(`main frame` 로드 실패)에는 네이티브 오프라인 재시도 화면이 표시됩니다. 페이지가 이미 로드된 상태에서 네트워크가 끊기거나 요청이 실패하면 아래 브라우저 이벤트가 전달됩니다.
+
+### 이벤트 및 JS API
+
+- **브라우저 이벤트** (`window.addEventListener`):
+  - `auction-quiz-network-unavailable`: 인터넷 연결이 끊기거나(`online: false`) 네트워크 오류가 감지될 때 발행
+  - `auction-quiz-network-changed`: 페이지 로드 직후(`initial`) 및 온라인 ↔ 오프라인 전환 시 발행
+- **전역 스냅샷 & 동기 조회 API**:
+  - `window.__AUCTION_QUIZ_NETWORK__`: 최신 네트워크 상태 객체
+  - `window.AuctionQuizApp?.isNetworkAvailable()` → `boolean`
+  - `window.AuctionQuizApp?.getNetworkStatus()` → JSON 문자열 (`AuctionQuizNetworkStatus`)
+
+### 이벤트 데이터 형식
+
+```ts
+export type AuctionQuizNetworkStatus = {
+  online: boolean;
+  isOnline: boolean;
+  networkType: 'wifi' | 'cellular' | 'ethernet' | 'vpn' | 'other' | 'none';
+  reason: 'initial' | 'connectivity_changed' | 'web_error' | 'query';
+  errorCode: number | null;
+  errorDescription: string | null;
+  failingUrl: string | null;
+};
+```
+
+### React Hook 예시
+
+```tsx
+import { useEffect, useState } from 'react';
+
+type AuctionQuizNetworkStatus = {
+  online: boolean;
+  isOnline: boolean;
+  networkType: 'wifi' | 'cellular' | 'ethernet' | 'vpn' | 'other' | 'none';
+  reason: 'initial' | 'connectivity_changed' | 'web_error' | 'query';
+  errorCode: number | null;
+  errorDescription: string | null;
+  failingUrl: string | null;
+};
+
+function getInitialNetworkStatus(): boolean {
+  const nativeSnapshot = (
+    window as Window & { __AUCTION_QUIZ_NETWORK__?: AuctionQuizNetworkStatus }
+  ).__AUCTION_QUIZ_NETWORK__;
+
+  if (nativeSnapshot) {
+    return nativeSnapshot.online;
+  }
+
+  const nativeBridge = (
+    window as Window & {
+      AuctionQuizApp?: { isNetworkAvailable?: () => boolean };
+    }
+  ).AuctionQuizApp;
+
+  if (typeof nativeBridge?.isNetworkAvailable === 'function') {
+    return nativeBridge.isNetworkAvailable();
+  }
+
+  return navigator.onLine;
+}
+
+export function useAuctionQuizNetwork(
+  onUnavailable?: (status: AuctionQuizNetworkStatus) => void,
+) {
+  const [isOnline, setIsOnline] = useState<boolean>(getInitialNetworkStatus);
+  const [lastError, setLastError] = useState<AuctionQuizNetworkStatus | null>(null);
+
+  useEffect(() => {
+    const handleChanged = (event: Event) => {
+      const detail = (event as CustomEvent<AuctionQuizNetworkStatus>).detail;
+      setIsOnline(detail.online);
+      if (detail.online && detail.reason !== 'web_error') {
+        setLastError(null);
+      }
+    };
+
+    const handleUnavailable = (event: Event) => {
+      const detail = (event as CustomEvent<AuctionQuizNetworkStatus>).detail;
+      setIsOnline(detail.online);
+      setLastError(detail);
+      onUnavailable?.(detail);
+    };
+
+    window.addEventListener('auction-quiz-network-changed', handleChanged);
+    window.addEventListener('auction-quiz-network-unavailable', handleUnavailable);
+
+    return () => {
+      window.removeEventListener('auction-quiz-network-changed', handleChanged);
+      window.removeEventListener('auction-quiz-network-unavailable', handleUnavailable);
+    };
+  }, [onUnavailable]);
+
+  return { isOnline, lastError };
+}
+```
+
+사용 예시입니다.
+
+```tsx
+const { isOnline, lastError } = useAuctionQuizNetwork((status) => {
+  console.warn('네트워크 사용 불가:', status);
+});
+
+if (!isOnline) {
+  // 상단 배너 또는 안내 모달 표시: "인터넷 연결을 확인해 주세요."
+}
+```
+
 ## FCM 푸시 메시지 수신 (React)
 
 앱이 FCM 푸시를 받으면 WebView는 `auction-quiz-push-received` 브라우저 이벤트를 발행합니다. 앱이 열려 있는 상태에서 메시지를 받는 경우와 사용자가 Android 알림을 탭해 앱을 연 경우 모두 동일한 이벤트를 받습니다.

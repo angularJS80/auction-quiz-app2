@@ -16,6 +16,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +42,8 @@ import com.auctionquiz.app.bridge.AdEventListener
 import com.auctionquiz.app.bridge.AdMobBridge
 import com.auctionquiz.app.bridge.QuizWebBridge
 import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.network.NetworkMonitor
+import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.auctionquiz.app.ui.screens.JsDialogState
 import com.auctionquiz.app.ui.screens.QuizWebViewScreen
@@ -59,7 +63,6 @@ fun AuctionQuizApp(
 
   var progress by remember { mutableIntStateOf(0) }
   var isLoading by remember { mutableStateOf(true) }
-  var canGoBack by remember { mutableStateOf(false) }
   var hasLoadError by remember { mutableStateOf(false) }
   var jsDialogState by remember { mutableStateOf<JsDialogState?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -68,6 +71,7 @@ fun AuctionQuizApp(
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pageLoaded by remember { mutableStateOf(false) }
   var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
+  var lastDispatchedNetworkStatus by remember { mutableStateOf<NetworkStatus?>(null) }
 
   val identityStore = remember(context) { DeviceIdentityStore(context) }
 
@@ -238,7 +242,6 @@ fun AuctionQuizApp(
               pageLoaded = false
               isLoading = true
               hasLoadError = false
-              canGoBack = view?.canGoBack() ?: false
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -247,9 +250,15 @@ fun AuctionQuizApp(
               adMobBridge.updateCurrentUrl(url)
               pageLoaded = true
               isLoading = false
-              canGoBack = view?.canGoBack() ?: false
               if (view != null) {
                 bridge.dispatchDeviceReady(view)
+                val currentNetwork = NetworkMonitor.getCurrentStatus(context)
+                lastDispatchedNetworkStatus = currentNetwork
+                bridge.dispatchNetworkStatus(
+                  webView = view,
+                  status = currentNetwork,
+                  reason = "initial",
+                )
               }
             }
 
@@ -261,6 +270,27 @@ fun AuctionQuizApp(
               if (request?.isForMainFrame == true) {
                 isLoading = false
                 hasLoadError = true
+              } else if (
+                pageLoaded &&
+                  view != null &&
+                  error != null &&
+                  NetworkMonitor.isNetworkErrorCode(error.errorCode)
+              ) {
+                val currentNetwork = NetworkMonitor.getCurrentStatus(context)
+                val isTargetHost =
+                  request?.url?.host?.equals(QuizNotificationHelper.QUIZ_HOST, ignoreCase = true) ==
+                    true
+                if (!currentNetwork.online || isTargetHost) {
+                  lastDispatchedNetworkStatus = currentNetwork
+                  bridge.dispatchNetworkStatus(
+                    webView = view,
+                    status = currentNetwork,
+                    reason = "web_error",
+                    errorCode = error.errorCode,
+                    errorDescription = error.description?.toString(),
+                    failingUrl = request?.url?.toString(),
+                  )
+                }
               }
             }
 
@@ -380,6 +410,69 @@ fun AuctionQuizApp(
     }
   }
 
+  val backPressedDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+
+  DisposableEffect(backPressedDispatcher, lifecycleOwner) {
+    if (backPressedDispatcher == null) {
+      onDispose {}
+    } else {
+      val callback =
+        object : OnBackPressedCallback(true) {
+          override fun handleOnBackPressed() {
+            val currentWebView = webViewRef
+            val fallbackToNative: () -> Unit = {
+              val view = webViewRef
+              if (!hasLoadError && view != null && view.canGoBack()) {
+                view.goBack()
+              } else {
+                val activity = context.findActivity()
+                if (activity == null || (!activity.isFinishing && !activity.isDestroyed)) {
+                  isEnabled = false
+                  backPressedDispatcher.onBackPressed()
+                  isEnabled = true
+                }
+              }
+            }
+
+            if (
+              currentWebView != null &&
+                !hasLoadError &&
+                QuizNotificationHelper.isAllowedQuizOrigin(currentWebView.url)
+            ) {
+              currentWebView.evaluateJavascript(QuizWebBridge.buildBackPressedScript()) { result ->
+                val handledByWeb = result?.trim() == "true"
+                if (!handledByWeb) {
+                  fallbackToNative()
+                }
+              }
+            } else {
+              fallbackToNative()
+            }
+          }
+        }
+      backPressedDispatcher.addCallback(lifecycleOwner, callback)
+      onDispose { callback.remove() }
+    }
+  }
+
+  DisposableEffect(context) {
+    val stopObservingNetwork =
+      NetworkMonitor.observe(context) { newStatus ->
+        if (newStatus != lastDispatchedNetworkStatus) {
+          lastDispatchedNetworkStatus = newStatus
+          val view = webViewRef
+          if (pageLoaded && view != null) {
+            bridge.dispatchNetworkStatus(
+              webView = view,
+              status = newStatus,
+              reason = "connectivity_changed",
+            )
+          }
+        }
+      }
+    onDispose { stopObservingNetwork() }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
@@ -388,6 +481,15 @@ fun AuctionQuizApp(
           if (pageLoaded) {
             val granted = QuizNotificationHelper.hasNotificationPermission(context)
             bridge.dispatchPermissionChanged(webView, granted)
+            val currentNetwork = NetworkMonitor.getCurrentStatus(context)
+            if (currentNetwork != lastDispatchedNetworkStatus) {
+              lastDispatchedNetworkStatus = currentNetwork
+              bridge.dispatchNetworkStatus(
+                webView = webView,
+                status = currentNetwork,
+                reason = "connectivity_changed",
+              )
+            }
           }
         }
         Lifecycle.Event.ON_PAUSE -> webView.onPause()
@@ -402,7 +504,6 @@ fun AuctionQuizApp(
     webView = webView,
     progress = progress,
     isLoading = isLoading,
-    canGoBack = canGoBack,
     hasLoadError = hasLoadError,
     jsDialogState = jsDialogState,
     showNotificationPermissionPrompt = showNotificationPermissionPrompt,

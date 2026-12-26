@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import com.auctionquiz.app.BuildConfig
+import com.auctionquiz.app.network.NetworkMonitor
 import com.google.firebase.FirebaseApp
 import java.util.UUID
 import org.json.JSONObject
@@ -20,6 +21,8 @@ data class DeviceIdentityInfo(
   val fcmToken: String?,
   val fcmConfigured: Boolean,
   val notificationPermission: String,
+  val isOnline: Boolean = true,
+  val networkType: String = "none",
 ) {
   fun toJsonString(): String {
     return JSONObject()
@@ -35,6 +38,8 @@ data class DeviceIdentityInfo(
         put("fcmToken", fcmToken ?: JSONObject.NULL)
         put("fcmConfigured", fcmConfigured)
         put("notificationPermission", notificationPermission)
+        put("isOnline", isOnline)
+        put("networkType", networkType)
       }
       .toString()
   }
@@ -73,6 +78,7 @@ class DeviceIdentityStore(private val context: Context) {
   }
 
   fun getDeviceInfo(hasNotificationPermission: Boolean): DeviceIdentityInfo {
+    val networkStatus = NetworkMonitor.getCurrentStatus(context)
     return DeviceIdentityInfo(
       deviceId = getOrCreateDeviceId(),
       packageName = context.packageName,
@@ -84,6 +90,8 @@ class DeviceIdentityStore(private val context: Context) {
       fcmToken = getFcmToken(),
       fcmConfigured = isFirebaseConfigured(),
       notificationPermission = if (hasNotificationPermission) "granted" else "denied",
+      isOnline = networkStatus.online,
+      networkType = networkStatus.networkType,
     )
   }
 

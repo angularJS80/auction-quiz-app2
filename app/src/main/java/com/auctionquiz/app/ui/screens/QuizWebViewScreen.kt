@@ -2,7 +2,6 @@ package com.auctionquiz.app.ui.screens
 
 import android.webkit.JsResult
 import android.webkit.WebView
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,7 +52,6 @@ fun QuizWebViewScreen(
   webView: WebView,
   progress: Int,
   isLoading: Boolean,
-  canGoBack: Boolean,
   hasLoadError: Boolean,
   jsDialogState: JsDialogState?,
   showNotificationPermissionPrompt: Boolean,
@@ -63,8 +61,6 @@ fun QuizWebViewScreen(
   onDismissNotificationPermission: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  BackHandler(enabled = canGoBack) { webView.goBack() }
-
   Box(
     modifier =
       modifier

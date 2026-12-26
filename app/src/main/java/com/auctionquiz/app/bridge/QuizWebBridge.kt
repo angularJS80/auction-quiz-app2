@@ -6,6 +6,8 @@ import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.network.NetworkMonitor
+import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.PushMessage
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 
@@ -51,6 +53,18 @@ class QuizWebBridge(
     if (!currentOriginAllowed) return "{}"
     val granted = QuizNotificationHelper.hasNotificationPermission(context)
     return identityStore.getDeviceInfo(granted).toJsonString()
+  }
+
+  @JavascriptInterface
+  fun isNetworkAvailable(): Boolean {
+    if (!currentOriginAllowed) return false
+    return NetworkMonitor.getCurrentStatus(context).online
+  }
+
+  @JavascriptInterface
+  fun getNetworkStatus(): String {
+    if (!currentOriginAllowed) return "{}"
+    return NetworkMonitor.getCurrentStatus(context).toJsonString(reason = "query")
   }
 
   @JavascriptInterface
@@ -163,6 +177,26 @@ class QuizWebBridge(
     webView.evaluateJavascript(buildTopicResultScript(action, topic, success, error), null)
   }
 
+  fun dispatchNetworkStatus(
+    webView: WebView,
+    status: NetworkStatus,
+    reason: String,
+    errorCode: Int? = null,
+    errorDescription: String? = null,
+    failingUrl: String? = null,
+  ) {
+    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
+    val statusJson =
+      status.toJsonString(
+        reason = reason,
+        errorCode = errorCode,
+        errorDescription = errorDescription,
+        failingUrl = failingUrl,
+      )
+    val emitUnavailable = !status.online || reason == "web_error"
+    webView.evaluateJavascript(buildNetworkStatusScript(statusJson, emitUnavailable), null)
+  }
+
   companion object {
     const val JS_INTERFACE_NAME = "AuctionQuizApp"
 
@@ -244,6 +278,38 @@ class QuizWebBridge(
         (function() {
           var payload = { action: $quotedAction, topic: $quotedTopic, success: $success, error: $errorJson };
           window.dispatchEvent(new CustomEvent('auction-quiz-topic-changed', { detail: payload }));
+        })();
+      """.trimIndent()
+    }
+
+    fun buildNetworkStatusScript(statusJson: String, emitUnavailable: Boolean): String {
+      val unavailableDispatch =
+        if (emitUnavailable) {
+          "\n          window.dispatchEvent(new CustomEvent('auction-quiz-network-unavailable', { detail: payload }));"
+        } else {
+          ""
+        }
+      return """
+        (function() {
+          var payload = $statusJson;
+          window.__AUCTION_QUIZ_NETWORK__ = payload;
+          window.dispatchEvent(new CustomEvent('auction-quiz-network-changed', { detail: payload }));$unavailableDispatch
+        })();
+      """.trimIndent()
+    }
+
+    fun buildBackPressedScript(): String {
+      return """
+        (function() {
+          try {
+            if (window.AuctionQuizBackHandler && typeof window.AuctionQuizBackHandler.onBackPressed === 'function') {
+              return Boolean(window.AuctionQuizBackHandler.onBackPressed());
+            }
+            if (typeof window.onAndroidBackPressed === 'function') {
+              return Boolean(window.onAndroidBackPressed());
+            }
+          } catch (e) {}
+          return false;
         })();
       """.trimIndent()
     }
