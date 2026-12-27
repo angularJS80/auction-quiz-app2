@@ -472,4 +472,47 @@ window.addEventListener('auction-quiz-ad-event', (e) => {
 - [x] `AdMobManager.kt` 및 `AuctionQuizApp.kt`의 `AdEventListener` 연결됨 (`MobileAds.initialize` 포함)
 - [ ] `app/google-services.json`(또는 GitHub Secret `GOOGLE_SERVICES_JSON`)의 `project_id`와 `package_name` 일치 확인
 - [ ] `.env`(또는 GitHub Secrets)에 **실제 AdMob ID 5개** 입력 (앱 ID `~` 형식, 광고 단위 ID `/` 형식 확인)
-- [ ] `.github/workflows/release.yml` 사용 시 키스토어 환경변수 이름 확인: `app/build.gradle.kts`는 `KEYSTORE_PATH`를 읽지만 현재 `release.yml`은 `KEYSTORE_FILE`을 넘기고 있으므로 릴리스 빌드 전에 이름을 맞춰야 합니다.
+- [x] `.github/workflows/release.yml` 키스토어 환경변수(`KEYSTORE_PATH`) 및 가독화 파일 아티팩트 업로드 설정 완료
+- [x] 릴리스 코드 난독화(`isMinifyEnabled = true`, R8) 및 자원 축소(`isShrinkResources = true`) 활성화
+- [x] `app/proguard-rules.pro`에 WebView JS 브리지(`@JavascriptInterface`) 및 모델 클래스 보존 규칙 적용
+- [x] 네이티브 디버그 기호 자동 추출(`ndk { debugSymbolLevel = "FULL" }`) 설정 완료
+
+---
+
+## Google Play Console 배포 경고 해결 가이드
+
+Google Play Console에 버전 코드 1의 App Bundle(AAB)을 업로드할 때 나타나는 2가지 경고의 원인과 해결 내용입니다.
+
+### 1. 가독화 파일(mapping.txt) 미업로드 경고
+
+> **경고 내용**: *"이 App Bundle 유형과 연결된 가독화 파일이 없습니다. 난독화된 코드(R8/proguard)를 사용하는 경우 가독화 파일을 업로드하면 비정상 종료 및 ANR을 더 쉽게 분석하고 디버그할 수 있습니다. R8/proguard를 사용하면 앱 크기를 줄이는 데 도움이 됩니다."*
+
+- **발생 원인**: 기존 설정에서 `buildTypes.release`의 `isMinifyEnabled`가 `false`로 꺼져 있어 R8 코드 난독화/최적화 및 `mapping.txt` 파일이 생성되지 않았습니다.
+- **적용된 해결책**:
+  1. `app/build.gradle.kts`에서 `isMinifyEnabled = true` 및 `isShrinkResources = true`를 활성화하여 불필요한 코드를 제거하고 앱 용량을 최적화했습니다.
+  2. `app/proguard-rules.pro`에 웹뷰 브리지 및 모델 보존 규칙을 지정했습니다:
+     - `@JavascriptInterface`가 붙은 모든 브리지 메서드 보존 (`window.AuctionQuizApp`, `window.AuctionQuizAds`)
+     - 패키지 내 브리지 및 데이터 전송 모델(`PushMessage`, `NetworkStatus` 등) 보존
+     - 크래시 스택 트레이스 추적용 소스 파일 라인 번호 속성(`SourceFile`, `LineNumberTable`) 유지
+- **Play Console 반영 방식**:
+  - Gradle의 `bundleRelease` 작업 시 생성된 가독화 맵(`mapping.txt`)이 AAB 내부의 `BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map` 경로에 **자동으로 패키징**됩니다.
+  - 새로 빌드된 AAB를 Play Console에 업로드하면 별도의 수동 파일 업로드 없이 가독화가 자동 처리됩니다.
+  - 필요 시 수동 업로드 경로:
+    - 로컬 빌드 파일: `app/build/outputs/mapping/release/mapping.txt`
+    - GitHub Actions 빌드: `auction-quiz-release-mapping` 아티팩트로 다운로드 가능
+
+### 2. 네이티브 디버그 기호(Native Debug Symbols) 미업로드 경고
+
+> **경고 내용**: *"이 App Bundle 아티팩트 유형은 네이티브 코드를 포함하며 아직 디버그 기호가 업로드되지 않았습니다. 비정상 종료 및 ANR을 더 쉽게 분석하고 디버그할 수 있도록 기호 파일을 업로드하는 것이 좋습니다."*
+
+- **발생 원인**: AdMob SDK(`play-services-ads`), Firebase 등 서드파티 라이브러리 내부에 포함된 C/C++ 네이티브 바이너리(`.so`)에 대한 디버그 심볼 메타데이터가 번들에 포함되지 않았습니다.
+- **적용된 해결책**:
+  - `app/build.gradle.kts`의 `buildTypes.release` 블록에 아래 설정을 적용했습니다:
+    ```kotlin
+    ndk {
+      debugSymbolLevel = "FULL"
+    }
+    ```
+- **Play Console 반영 방식**:
+  - Android Gradle Plugin이 AAB 빌드 시 `extractReleaseNativeDebugMetadata` 작업을 자동으로 수행하여 네이티브 심볼을 App Bundle에 **직접 포함**시킵니다.
+  - 다음 번들 업로드 시 Play Console이 네이티브 크래시 및 ANR 스택 트레이스를 자동으로 심볼화(symbolication)하여 분석해 주며 경고가 해소됩니다.

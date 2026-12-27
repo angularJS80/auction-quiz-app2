@@ -1,21 +1,31 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Project specific ProGuard rules for 365 Auction Quiz
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve line numbers and source file names for deobfuscation and crash analysis
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Protect WebView JavaScript Interface methods and classes from being stripped or renamed by R8
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.auctionquiz.app.bridge.** {
+    *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Preserve data models and JSON payload classes used across the Web-Android bridge
+-keep class com.auctionquiz.app.data.** {
+    *;
+}
+-keep class com.auctionquiz.app.notifications.PushMessage* {
+    *;
+}
+-keep class com.auctionquiz.app.network.NetworkStatus {
+    *;
+}
+-keep class com.auctionquiz.app.ui.LaunchTarget {
+    *;
+}
+-keep class com.auctionquiz.app.ui.screens.JsDialogState {
+    *;
+}
