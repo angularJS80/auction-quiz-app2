@@ -28,7 +28,11 @@ class AdMobManager {
 
   fun initialize(context: Context) {
     if (initialized.compareAndSet(false, true)) {
-      MobileAds.initialize(context.applicationContext)
+      try {
+        MobileAds.initialize(context.applicationContext)
+      } catch (e: Throwable) {
+        android.util.Log.w("AdMobManager", "Failed to initialize Google Mobile Ads SDK", e)
+      }
     }
   }
 

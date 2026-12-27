@@ -35,29 +35,38 @@ object QuizNotificationHelper {
   private val notificationIdCounter = AtomicInteger(1000)
 
   fun hasNotificationPermission(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
-    } else {
-      true
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
+    } catch (_: Throwable) {
+      false
     }
   }
 
   fun ensureNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-        val channel =
-          NotificationChannel(
-              CHANNEL_ID,
-              context.getString(R.string.notification_channel_name),
-              NotificationManager.IMPORTANCE_HIGH,
-            )
-            .apply {
-              description = context.getString(R.string.notification_channel_description)
-              enableVibration(true)
-            }
-        manager.createNotificationChannel(channel)
+      try {
+        val manager =
+          context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+          val channel =
+            NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_HIGH,
+              )
+              .apply {
+                description = context.getString(R.string.notification_channel_description)
+                enableVibration(true)
+              }
+          manager.createNotificationChannel(channel)
+        }
+      } catch (e: Throwable) {
+        android.util.Log.w("QuizNotificationHelper", "NotificationChannel creation failed", e)
       }
     }
   }

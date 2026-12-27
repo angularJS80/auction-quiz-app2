@@ -31,9 +31,17 @@ class AuctionQuizViewModel(application: Application) : AndroidViewModel(applicat
   val pushMessage: StateFlow<PushMessage?> = PushMessageBus.messageFlow
 
   init {
-    QuizNotificationHelper.ensureNotificationChannel(application)
-    identityStore.getFcmToken()?.let { FcmTokenBus.publish(it) }
-    refreshFcmToken()
+    try {
+      QuizNotificationHelper.ensureNotificationChannel(application)
+    } catch (e: Throwable) {
+      Log.w(TAG, "Notification channel init error", e)
+    }
+    try {
+      identityStore.getFcmToken()?.let { FcmTokenBus.publish(it) }
+      refreshFcmToken()
+    } catch (e: Throwable) {
+      Log.w(TAG, "FCM init error", e)
+    }
   }
 
   fun openTargetUrl(url: String) {
@@ -55,15 +63,19 @@ class AuctionQuizViewModel(application: Application) : AndroidViewModel(applicat
       FirebaseMessaging.getInstance()
         .token
         .addOnCompleteListener { task ->
-          if (!task.isSuccessful) {
-            Log.w(TAG, "FCM token fetch failed", task.exception)
-            return@addOnCompleteListener
+          try {
+            if (!task.isSuccessful) {
+              Log.w(TAG, "FCM token fetch failed", task.exception)
+              return@addOnCompleteListener
+            }
+            val token = task.result?.trim()?.takeIf { it.isNotEmpty() } ?: return@addOnCompleteListener
+            identityStore.saveFcmToken(token)
+            FcmTokenBus.publish(token)
+          } catch (e: Throwable) {
+            Log.w(TAG, "FCM token store failed", e)
           }
-          val token = task.result?.trim()?.takeIf { it.isNotEmpty() } ?: return@addOnCompleteListener
-          identityStore.saveFcmToken(token)
-          FcmTokenBus.publish(token)
         }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "Firebase Messaging unavailable", e)
     }
   }

@@ -209,14 +209,22 @@ fun AuctionQuizApp(
     }
 
   LaunchedEffect(Unit) {
-    adMobManager.initialize(context)
-    if (
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        !hasRequestedNotificationPermission &&
-        !QuizNotificationHelper.hasNotificationPermission(context)
-    ) {
-      hasRequestedNotificationPermission = true
-      requestNotificationPermission()
+    try {
+      adMobManager.initialize(context)
+    } catch (e: Throwable) {
+      android.util.Log.w("AuctionQuizApp", "AdMob initialization bypassed", e)
+    }
+    try {
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          !hasRequestedNotificationPermission &&
+          !QuizNotificationHelper.hasNotificationPermission(context)
+      ) {
+        hasRequestedNotificationPermission = true
+        requestNotificationPermission()
+      }
+    } catch (e: Throwable) {
+      android.util.Log.w("AuctionQuizApp", "Initial permission check failed", e)
     }
   }
 

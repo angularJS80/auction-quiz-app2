@@ -17,8 +17,16 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
-    handleLaunchIntent(intent)
+    try {
+      enableEdgeToEdge()
+    } catch (e: Throwable) {
+      android.util.Log.w("MainActivity", "enableEdgeToEdge failed", e)
+    }
+    try {
+      handleLaunchIntent(intent)
+    } catch (e: Throwable) {
+      android.util.Log.w("MainActivity", "handleLaunchIntent failed", e)
+    }
 
     setContent {
       AuctionQuizTheme {
@@ -33,11 +41,19 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    handleLaunchIntent(intent)
+    try {
+      handleLaunchIntent(intent)
+    } catch (e: Throwable) {
+      android.util.Log.w("MainActivity", "handleLaunchIntent onNewIntent failed", e)
+    }
   }
 
   private fun handleLaunchIntent(intent: Intent?) {
-    QuizNotificationHelper.extractPushMessage(intent)?.let(viewModel::handlePushMessage)
-      ?: QuizNotificationHelper.extractTargetUrl(intent)?.let(viewModel::openTargetUrl)
+    try {
+      QuizNotificationHelper.extractPushMessage(intent)?.let(viewModel::handlePushMessage)
+        ?: QuizNotificationHelper.extractTargetUrl(intent)?.let(viewModel::openTargetUrl)
+    } catch (e: Throwable) {
+      android.util.Log.w("MainActivity", "extract intent target failed", e)
+    }
   }
 }
