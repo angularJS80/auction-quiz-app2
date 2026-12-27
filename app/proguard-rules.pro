@@ -29,6 +29,41 @@
 -keep class com.auctionquiz.app.ui.screens.JsDialogState {
     *;
 }
+
+# R8 Full Mode compatibility for Room / WorkManager (used transitively by Google Mobile Ads)
+# room-runtime 2.2.5 ships `-keep class * extends androidx.room.RoomDatabase` without `{ <init>(); }`,
+# causing R8 Full Mode to strip WorkDatabase_Impl.<init>() and hollow out its DAO methods.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
 -keep class androidx.work.impl.WorkDatabase {
+    *;
+}
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    *;
+}
+-keep class androidx.work.impl.WorkDatabase_Impl$* {
+    *;
+}
+-keep class androidx.work.impl.model.**_Impl {
+    *;
+}
+-keep class * extends androidx.work.InputMerger {
+    <init>();
+}
+-keep public class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.startup.Initializer {
+    <init>();
+    *** create(android.content.Context);
+}
+-keep class * implements androidx.savedstate.SavedStateRegistry$AutoRecreated {
+    <init>();
+}
+-keep class kotlinx.coroutines.CoroutineExceptionHandler {
+    *;
+}
+-keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory {
     *;
 }
