@@ -29,3 +29,6 @@
 -keep class com.auctionquiz.app.ui.screens.JsDialogState {
     *;
 }
+-keep class androidx.work.impl.WorkDatabase {
+    *;
+}
