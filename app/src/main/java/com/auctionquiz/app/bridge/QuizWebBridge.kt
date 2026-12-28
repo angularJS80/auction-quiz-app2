@@ -31,6 +31,18 @@ class QuizWebBridge(
   }
 
   @JavascriptInterface
+  fun getAppVersion(): String {
+    if (!currentOriginAllowed) return ""
+    return com.auctionquiz.app.BuildConfig.VERSION_NAME
+  }
+
+  @JavascriptInterface
+  fun getAppVersionCode(): Int {
+    if (!currentOriginAllowed) return 0
+    return com.auctionquiz.app.BuildConfig.VERSION_CODE
+  }
+
+  @JavascriptInterface
   fun getDeviceId(): String {
     if (!currentOriginAllowed) return ""
     return identityStore.getOrCreateDeviceId()
