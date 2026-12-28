@@ -256,7 +256,6 @@ fun AuctionQuizApp(
           displayZoomControls = false
           cacheMode = WebSettings.LOAD_DEFAULT
           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-          userAgentString = ExternalUrlHandler.normalizeWebViewUserAgent(userAgentString)
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -714,7 +713,6 @@ private fun createPopupWebView(
       loadWithOverviewMode = true
       cacheMode = WebSettings.LOAD_DEFAULT
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-      userAgentString = ExternalUrlHandler.normalizeWebViewUserAgent(userAgentString)
     }
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

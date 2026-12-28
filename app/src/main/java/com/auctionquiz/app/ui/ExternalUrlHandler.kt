@@ -24,9 +24,6 @@ object ExternalUrlHandler {
 
   private val VALID_PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
 
-  private val WEBVIEW_TOKEN_REGEX = Regex(";\\s*wv(?=\\s*[);])")
-  private val WEBVIEW_VERSION_TOKEN_REGEX = Regex("\\s+Version/\\d+(?:\\.\\d+)+(?=\\s+Chrome/)")
-
   private const val URI_GRANT_FLAGS_MASK =
     Intent.FLAG_GRANT_READ_URI_PERMISSION or
       Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -156,18 +153,6 @@ object ExternalUrlHandler {
     val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
     return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
-  }
-
-  /**
-   * Removes Android WebView-only markers (`; wv` and `Version/x.y` before `Chrome/`)
-   * so OAuth providers treat the WebView as standard mobile Chrome without altering
-   * device model strings or spoofing third-party app identifiers.
-   */
-  fun normalizeWebViewUserAgent(rawUserAgent: String): String {
-    if (rawUserAgent.isBlank()) return rawUserAgent
-    return rawUserAgent
-      .replace(WEBVIEW_TOKEN_REGEX, "")
-      .replace(WEBVIEW_VERSION_TOKEN_REGEX, "")
   }
 
   private fun safeUriSummary(uri: Uri?): String {

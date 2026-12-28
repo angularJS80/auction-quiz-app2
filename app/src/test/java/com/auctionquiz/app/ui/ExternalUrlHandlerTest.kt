@@ -129,33 +129,4 @@ class ExternalUrlHandlerTest {
     )
     assertNull(launched)
   }
-
-  @Test
-  fun `normalizeWebViewUserAgent removes wv and Version markers safely`() {
-    val webViewUa =
-      "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UP1A.231005.007; wv) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 Mobile Safari/537.36"
-    val expected =
-      "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UP1A.231005.007) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.144 Mobile Safari/537.36"
-
-    assertEquals(expected, ExternalUrlHandler.normalizeWebViewUserAgent(webViewUa))
-  }
-
-  @Test
-  fun `normalizeWebViewUserAgent preserves device model containing wv and clean chrome ua`() {
-    val modelWithWv =
-      "Mozilla/5.0 (Linux; Android 12; SM-wv100 Build/SP1A; wv) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/110.0.0.0 Mobile Safari/537.36"
-    val expectedModel =
-      "Mozilla/5.0 (Linux; Android 12; SM-wv100 Build/SP1A) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Mobile Safari/537.36"
-    assertEquals(expectedModel, ExternalUrlHandler.normalizeWebViewUserAgent(modelWithWv))
-
-    val cleanChromeUa =
-      "Mozilla/5.0 (Linux; Android 10; K) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-    assertEquals(cleanChromeUa, ExternalUrlHandler.normalizeWebViewUserAgent(cleanChromeUa))
-    assertEquals("", ExternalUrlHandler.normalizeWebViewUserAgent(""))
-  }
 }
