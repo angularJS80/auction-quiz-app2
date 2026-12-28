@@ -322,15 +322,7 @@ fun AuctionQuizApp(
               request: WebResourceRequest?,
             ): Boolean {
               val url = request?.url?.toString() ?: return false
-              if (url.startsWith("http://") || url.startsWith("https://")) {
-                return false
-              }
-              return try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                true
-              } catch (_: Exception) {
-                true
-              }
+              return ExternalUrlHandler.handleUrl(context, view, url)
             }
           }
 
