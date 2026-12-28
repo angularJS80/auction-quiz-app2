@@ -71,7 +71,11 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: ./gradlew :app:bundleRelease --no-daemon --stacktrace
+          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME }}
+        run: |
+          echo "Release AAB version: code=${APP_VERSION_CODE:-default(6)}, name=${APP_VERSION_NAME:-default(1.0)}"
+          ./gradlew :app:bundleRelease --no-daemon --stacktrace
 
       - name: Build Release APK
         if: inputs.build_type == 'apk' || inputs.build_type == 'both'
@@ -81,7 +85,11 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace -Pandroid.injected.debuggable=true
+          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME }}
+        run: |
+          echo "Release APK version: code=${APP_VERSION_CODE:-default(6)}, name=${APP_VERSION_NAME:-default(1.0)}"
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace -Pandroid.injected.debuggable=true
 
       - name: Remove release keystore
         if: always()

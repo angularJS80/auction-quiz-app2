@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.webkit.WebView
 import java.net.URISyntaxException
 
@@ -14,6 +15,7 @@ import java.net.URISyntaxException
  */
 object ExternalUrlHandler {
 
+  private const val TAG = "ExternalUrlHandler"
   private const val EXTRA_BROWSER_FALLBACK_URL = "browser_fallback_url"
   private const val INTENT_SCHEME_PREFIX = "intent:"
 
@@ -50,6 +52,7 @@ object ExternalUrlHandler {
     }
 
     if (scheme == null || scheme in BLOCKED_SCHEMES) {
+      Log.w(TAG, "Blocked unsafe scheme: $scheme")
       return true
     }
 
@@ -57,6 +60,7 @@ object ExternalUrlHandler {
       return handleIntentUri(context, url, intentLauncher, fallbackLoader)
     }
 
+    Log.d(TAG, "Launching external scheme: ${safeUriSummary(uri)}")
     return launchExternalViewUri(context, uri, intentLauncher)
   }
 
@@ -70,6 +74,7 @@ object ExternalUrlHandler {
       try {
         Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
       } catch (_: URISyntaxException) {
+        Log.w(TAG, "Malformed intent URI")
         return true
       }
 
@@ -83,27 +88,36 @@ object ExternalUrlHandler {
     }
 
     val targetPackage = parsedIntent.`package`
+    val targetAction = parsedIntent.action
+    Log.d(
+      TAG,
+      "Parsed intent: action=$targetAction, package=$targetPackage, data=${safeUriSummary(parsedIntent.data)}",
+    )
     if (targetPackage == context.packageName) {
+      Log.w(TAG, "Blocked self-targeted intent URI")
       return true
     }
 
     try {
       intentLauncher(parsedIntent)
+      Log.d(TAG, "Launched intent successfully: package=$targetPackage")
       return true
     } catch (_: ActivityNotFoundException) {
-      // Fall through to browser_fallback_url or Play Store
+      Log.d(TAG, "No activity resolved for intent: package=$targetPackage, trying fallback")
     } catch (_: SecurityException) {
-      // Fall through to browser_fallback_url
+      Log.w(TAG, "SecurityException launching intent: package=$targetPackage, trying fallback")
     }
 
     val fallbackUrl = parsedIntent.getStringExtra(EXTRA_BROWSER_FALLBACK_URL)?.trim()
     if (isSafeHttpUrl(fallbackUrl)) {
+      Log.d(TAG, "Loading browser_fallback_url: ${safeUriSummary(runCatching { Uri.parse(fallbackUrl) }.getOrNull())}")
       fallbackLoader(fallbackUrl!!)
       return true
     }
 
     if (!targetPackage.isNullOrBlank() && VALID_PACKAGE_REGEX.matches(targetPackage)) {
       val marketUri = Uri.parse("market://details?id=${Uri.encode(targetPackage)}")
+      Log.d(TAG, "Opening Play Store fallback for package=$targetPackage")
       launchExternalViewUri(context, marketUri, intentLauncher)
     }
 
@@ -126,8 +140,10 @@ object ExternalUrlHandler {
       intentLauncher(intent)
       true
     } catch (_: ActivityNotFoundException) {
+      Log.d(TAG, "No activity found for external URI: ${safeUriSummary(uri)}")
       true
     } catch (_: SecurityException) {
+      Log.w(TAG, "SecurityException for external URI: ${safeUriSummary(uri)}")
       true
     }
   }
@@ -137,5 +153,12 @@ object ExternalUrlHandler {
     val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
     return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+  }
+
+  private fun safeUriSummary(uri: Uri?): String {
+    if (uri == null) return "null"
+    val scheme = uri.scheme.orEmpty()
+    val host = uri.host.orEmpty()
+    return if (host.isEmpty()) "$scheme:" else "$scheme://$host"
   }
 }

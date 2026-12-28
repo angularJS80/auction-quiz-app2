@@ -242,6 +242,8 @@ fun AuctionQuizApp(
           javaScriptEnabled = true
           domStorageEnabled = true
           databaseEnabled = true
+          javaScriptCanOpenWindowsAutomatically = true
+          setSupportMultipleWindows(true)
           useWideViewPort = true
           loadWithOverviewMode = true
           setSupportZoom(true)
@@ -259,6 +261,11 @@ fun AuctionQuizApp(
         webViewClient =
           object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+              val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+              android.util.Log.d(
+                "AuctionQuizWebView",
+                "onPageStarted: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
+              )
               bridge.updateCurrentUrl(url)
               adMobBridge.updateCurrentUrl(url)
               pageLoaded = false
@@ -267,6 +274,11 @@ fun AuctionQuizApp(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+              val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+              android.util.Log.d(
+                "AuctionQuizWebView",
+                "onPageFinished: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
+              )
               view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
               bridge.updateCurrentUrl(url)
               adMobBridge.updateCurrentUrl(url)
@@ -291,6 +303,18 @@ fun AuctionQuizApp(
               error: WebResourceError?,
             ) {
               if (request?.isForMainFrame == true) {
+                if (error?.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
+                  android.util.Log.w(
+                    "AuctionQuizWebView",
+                    "Ignored unsupported scheme error on ${request.url?.scheme.orEmpty()}:",
+                  )
+                  isLoading = false
+                  return
+                }
+                android.util.Log.w(
+                  "AuctionQuizWebView",
+                  "Main frame error code=${error?.errorCode} host=${request.url?.host.orEmpty()}",
+                )
                 isLoading = false
                 hasLoadError = true
               } else if (
@@ -328,6 +352,56 @@ fun AuctionQuizApp(
 
         webChromeClient =
           object : WebChromeClient() {
+            override fun onCreateWindow(
+              view: WebView?,
+              isDialog: Boolean,
+              isUserGesture: Boolean,
+              resultMsg: android.os.Message?,
+            ): Boolean {
+              val parent = view ?: return false
+              val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+              var forwarded = false
+              val tempWebView =
+                WebView(parent.context).apply {
+                  settings.javaScriptEnabled = true
+                  webViewClient =
+                    object : WebViewClient() {
+                      private fun routeAndDestroy(targetView: WebView?, rawUrl: String?): Boolean {
+                        if (rawUrl.isNullOrBlank() || rawUrl.equals("about:blank", ignoreCase = true)) {
+                          return false
+                        }
+                        if (forwarded) return true
+                        forwarded = true
+                        if (ExternalUrlHandler.isSafeHttpUrl(rawUrl)) {
+                          parent.loadUrl(rawUrl)
+                        } else {
+                          ExternalUrlHandler.handleUrl(context, parent, rawUrl)
+                        }
+                        targetView?.post { targetView.destroy() }
+                        return true
+                      }
+
+                      override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                      ): Boolean {
+                        return routeAndDestroy(view, request?.url?.toString())
+                      }
+
+                      override fun onPageStarted(
+                        view: WebView?,
+                        url: String?,
+                        favicon: Bitmap?,
+                      ) {
+                        routeAndDestroy(view, url)
+                      }
+                    }
+                }
+              transport.webView = tempWebView
+              resultMsg.sendToTarget()
+              return true
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
               progress = newProgress
               if (newProgress >= 100) {
@@ -508,6 +582,7 @@ fun AuctionQuizApp(
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
           webView.onResume()
+          webView.invalidate()
           if (pageLoaded) {
             val granted = QuizNotificationHelper.hasNotificationPermission(context)
             bridge.dispatchPermissionChanged(webView, granted)

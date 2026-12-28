@@ -16,8 +16,28 @@ android {
     applicationId = "com.auctionquiz.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.0"
+    val resolvedVersionCode =
+      (providers.gradleProperty("VERSION_CODE").orNull
+          ?: providers.environmentVariable("APP_VERSION_CODE").orNull)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { raw ->
+          raw.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw GradleException(
+              "APP_VERSION_CODE / VERSION_CODE must be a positive integer, got: '$raw'"
+            )
+        }
+        ?: 6
+
+    val resolvedVersionName =
+      (providers.gradleProperty("VERSION_NAME").orNull
+          ?: providers.environmentVariable("APP_VERSION_NAME").orNull)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "1.0"
+
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
