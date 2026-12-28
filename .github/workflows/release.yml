@@ -71,8 +71,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE }}
-          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME }}
+          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE || secrets.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME || secrets.APP_VERSION_NAME }}
         run: |
           echo "Release AAB version: code=${APP_VERSION_CODE:-default(6)}, name=${APP_VERSION_NAME:-default(1.0)}"
           ./gradlew :app:bundleRelease --no-daemon --stacktrace
@@ -85,8 +85,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE }}
-          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME }}
+          APP_VERSION_CODE: ${{ vars.APP_VERSION_CODE || secrets.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ vars.APP_VERSION_NAME || secrets.APP_VERSION_NAME }}
         run: |
           echo "Release APK version: code=${APP_VERSION_CODE:-default(6)}, name=${APP_VERSION_NAME:-default(1.0)}"
           ./gradlew :app:assembleRelease --no-daemon --stacktrace -Pandroid.injected.debuggable=true
