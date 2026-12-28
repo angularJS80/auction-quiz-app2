@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,17 +25,20 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +69,8 @@ fun QuizWebViewScreen(
   onDismissJsDialog: () -> Unit,
   onConfirmNotificationPermission: () -> Unit,
   onDismissNotificationPermission: () -> Unit,
+  popupWebView: WebView? = null,
+  onClosePopup: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Box(
@@ -78,6 +84,42 @@ fun QuizWebViewScreen(
       factory = { webView },
       modifier = Modifier.fillMaxSize().testTag("auction_quiz_webview"),
     )
+
+    if (popupWebView != null) {
+      Column(
+        modifier =
+          Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .testTag("auth_popup_overlay"),
+      ) {
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+          ) {
+            IconButton(
+              onClick = onClosePopup,
+              modifier = Modifier.testTag("popup_close_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = stringResource(R.string.popup_close_content_description),
+              )
+            }
+          }
+        }
+        key(popupWebView) {
+          AndroidView(
+            factory = {
+              (popupWebView.parent as? android.view.ViewGroup)?.removeView(popupWebView)
+              popupWebView
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag("auth_popup_webview"),
+          )
+        }
+      }
+    }
 
     if (webReady && isLoading && progress in 1..99) {
       LinearProgressIndicator(

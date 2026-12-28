@@ -10,6 +10,7 @@
     <string name="loading_status_message">앱을 시작하고 있어요…</string>
     <string name="loading_preparing_message">퀴즈 화면을 준비하고 있어요…</string>
     <string name="loading_logo_content_description">365경매퀴즈 로고</string>
+    <string name="popup_close_content_description">창 닫기</string>
 
     <!-- Notification Permission Prompt -->
     <string name="notification_permission_title">학습문제 알림</string>

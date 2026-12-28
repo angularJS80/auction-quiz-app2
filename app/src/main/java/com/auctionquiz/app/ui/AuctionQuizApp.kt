@@ -26,6 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,6 +70,7 @@ fun AuctionQuizApp(
   var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
   var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  val popupWebViews = remember { mutableStateListOf<WebView>() }
   var pageLoaded by remember { mutableStateOf(false) }
   var webReady by remember { mutableStateOf(false) }
   var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
@@ -360,46 +362,32 @@ fun AuctionQuizApp(
             ): Boolean {
               val parent = view ?: return false
               val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-              var forwarded = false
-              val tempWebView =
-                WebView(parent.context).apply {
-                  settings.javaScriptEnabled = true
-                  webViewClient =
-                    object : WebViewClient() {
-                      private fun routeAndDestroy(targetView: WebView?, rawUrl: String?): Boolean {
-                        if (rawUrl.isNullOrBlank() || rawUrl.equals("about:blank", ignoreCase = true)) {
-                          return false
-                        }
-                        if (forwarded) return true
-                        forwarded = true
-                        if (ExternalUrlHandler.isSafeHttpUrl(rawUrl)) {
-                          parent.loadUrl(rawUrl)
-                        } else {
-                          ExternalUrlHandler.handleUrl(context, parent, rawUrl)
-                        }
-                        targetView?.post { targetView.destroy() }
-                        return true
-                      }
-
-                      override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                      ): Boolean {
-                        return routeAndDestroy(view, request?.url?.toString())
-                      }
-
-                      override fun onPageStarted(
-                        view: WebView?,
-                        url: String?,
-                        favicon: Bitmap?,
-                      ) {
-                        routeAndDestroy(view, url)
-                      }
+              val popupWebView =
+                createPopupWebView(
+                  context = parent.context,
+                  onClose = { target ->
+                    if (popupWebViews.remove(target)) {
+                      target.stopLoading()
+                      (target.parent as? android.view.ViewGroup)?.removeView(target)
+                      target.removeAllViews()
+                      target.post { target.destroy() }
                     }
-                }
-              transport.webView = tempWebView
+                  },
+                  onOpenNestedPopup = { nested -> popupWebViews.add(nested) },
+                )
+              popupWebViews.add(popupWebView)
+              transport.webView = popupWebView
               resultMsg.sendToTarget()
               return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+              if (window != null && popupWebViews.remove(window)) {
+                window.stopLoading()
+                (window.parent as? android.view.ViewGroup)?.removeView(window)
+                window.removeAllViews()
+                window.post { window.destroy() }
+              }
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -466,6 +454,12 @@ fun AuctionQuizApp(
     onDispose {
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
+      popupWebViews.toList().forEach { popup ->
+        popup.stopLoading()
+        popup.removeAllViews()
+        popup.destroy()
+      }
+      popupWebViews.clear()
       webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME)
       webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME)
       webView.destroy()
@@ -523,6 +517,19 @@ fun AuctionQuizApp(
       val callback =
         object : OnBackPressedCallback(true) {
           override fun handleOnBackPressed() {
+            val topPopup = popupWebViews.lastOrNull()
+            if (topPopup != null) {
+              if (topPopup.canGoBack()) {
+                topPopup.goBack()
+              } else if (popupWebViews.remove(topPopup)) {
+                topPopup.stopLoading()
+                (topPopup.parent as? android.view.ViewGroup)?.removeView(topPopup)
+                topPopup.removeAllViews()
+                topPopup.post { topPopup.destroy() }
+              }
+              return
+            }
+
             val currentWebView = webViewRef
             val fallbackToNative: () -> Unit = {
               val view = webViewRef
@@ -583,6 +590,10 @@ fun AuctionQuizApp(
         Lifecycle.Event.ON_RESUME -> {
           webView.onResume()
           webView.invalidate()
+          popupWebViews.lastOrNull()?.let { popup ->
+            popup.onResume()
+            popup.invalidate()
+          }
           if (pageLoaded) {
             val granted = QuizNotificationHelper.hasNotificationPermission(context)
             bridge.dispatchPermissionChanged(webView, granted)
@@ -597,7 +608,10 @@ fun AuctionQuizApp(
             }
           }
         }
-        Lifecycle.Event.ON_PAUSE -> webView.onPause()
+        Lifecycle.Event.ON_PAUSE -> {
+          popupWebViews.lastOrNull()?.onPause()
+          webView.onPause()
+        }
         else -> Unit
       }
     }
@@ -634,6 +648,95 @@ fun AuctionQuizApp(
       showNotificationPermissionPrompt = false
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
     },
+    popupWebView = popupWebViews.lastOrNull(),
+    onClosePopup = {
+      popupWebViews.lastOrNull()?.let { popup ->
+        if (popupWebViews.remove(popup)) {
+          popup.stopLoading()
+          (popup.parent as? android.view.ViewGroup)?.removeView(popup)
+          popup.removeAllViews()
+          popup.post { popup.destroy() }
+        }
+      }
+    },
     modifier = modifier.fillMaxSize(),
   )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun createPopupWebView(
+  context: android.content.Context,
+  onClose: (WebView) -> Unit,
+  onOpenNestedPopup: (WebView) -> Unit,
+): WebView {
+  return WebView(context).apply {
+    settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      databaseEnabled = true
+      javaScriptCanOpenWindowsAutomatically = true
+      setSupportMultipleWindows(true)
+      useWideViewPort = true
+      loadWithOverviewMode = true
+      cacheMode = WebSettings.LOAD_DEFAULT
+      mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    }
+    CookieManager.getInstance().setAcceptCookie(true)
+    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+    webViewClient =
+      object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+          view: WebView?,
+          request: WebResourceRequest?,
+        ): Boolean {
+          val url = request?.url?.toString() ?: return false
+          return ExternalUrlHandler.handleUrl(context, view, url)
+        }
+
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+          val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+          android.util.Log.d(
+            "AuctionQuizWebView",
+            "popup onPageStarted: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
+          )
+        }
+
+        override fun onReceivedError(
+          view: WebView?,
+          request: WebResourceRequest?,
+          error: WebResourceError?,
+        ) {
+          if (request?.isForMainFrame == true && error?.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
+            android.util.Log.w(
+              "AuctionQuizWebView",
+              "popup ignored unsupported scheme error on ${request.url?.scheme.orEmpty()}:",
+            )
+          }
+        }
+      }
+
+    webChromeClient =
+      object : WebChromeClient() {
+        override fun onCreateWindow(
+          view: WebView?,
+          isDialog: Boolean,
+          isUserGesture: Boolean,
+          resultMsg: android.os.Message?,
+        ): Boolean {
+          val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+          val nested = createPopupWebView(context, onClose, onOpenNestedPopup)
+          onOpenNestedPopup(nested)
+          transport.webView = nested
+          resultMsg.sendToTarget()
+          return true
+        }
+
+        override fun onCloseWindow(window: WebView?) {
+          if (window != null) {
+            onClose(window)
+          }
+        }
+      }
+  }
 }
