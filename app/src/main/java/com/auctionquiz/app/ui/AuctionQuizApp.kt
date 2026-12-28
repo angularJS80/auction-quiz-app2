@@ -5,10 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -253,6 +256,7 @@ fun AuctionQuizApp(
           displayZoomControls = false
           cacheMode = WebSettings.LOAD_DEFAULT
           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+          userAgentString = ExternalUrlHandler.normalizeWebViewUserAgent(userAgentString)
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -343,12 +347,42 @@ fun AuctionQuizApp(
               }
             }
 
+            override fun onReceivedSslError(
+              view: WebView?,
+              handler: SslErrorHandler?,
+              error: SslError?,
+            ) {
+              val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+              android.util.Log.w(
+                "AuctionQuizWebView",
+                "SSL error primaryError=${error?.primaryError} host=$host",
+              )
+              handler?.cancel()
+            }
+
+            override fun onRenderProcessGone(
+              view: WebView?,
+              detail: RenderProcessGoneDetail?,
+            ): Boolean {
+              android.util.Log.e(
+                "AuctionQuizWebView",
+                "WebView renderer gone didCrash=${detail?.didCrash()}",
+              )
+              isLoading = false
+              hasLoadError = true
+              return true
+            }
+
             override fun shouldOverrideUrlLoading(
               view: WebView?,
               request: WebResourceRequest?,
             ): Boolean {
-              val url = request?.url?.toString() ?: return false
-              return ExternalUrlHandler.handleUrl(context, view, url)
+              val uri = request?.url ?: return false
+              android.util.Log.d(
+                "AuctionQuizWebView",
+                "shouldOverrideUrlLoading: ${uri.scheme.orEmpty()}://${uri.host.orEmpty()}",
+              )
+              return ExternalUrlHandler.handleUrl(context, view, uri.toString())
             }
           }
 
@@ -680,6 +714,7 @@ private fun createPopupWebView(
       loadWithOverviewMode = true
       cacheMode = WebSettings.LOAD_DEFAULT
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+      userAgentString = ExternalUrlHandler.normalizeWebViewUserAgent(userAgentString)
     }
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -690,8 +725,12 @@ private fun createPopupWebView(
           view: WebView?,
           request: WebResourceRequest?,
         ): Boolean {
-          val url = request?.url?.toString() ?: return false
-          return ExternalUrlHandler.handleUrl(context, view, url)
+          val uri = request?.url ?: return false
+          android.util.Log.d(
+            "AuctionQuizWebView",
+            "popup shouldOverrideUrlLoading: ${uri.scheme.orEmpty()}://${uri.host.orEmpty()}",
+          )
+          return ExternalUrlHandler.handleUrl(context, view, uri.toString())
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -713,6 +752,33 @@ private fun createPopupWebView(
               "popup ignored unsupported scheme error on ${request.url?.scheme.orEmpty()}:",
             )
           }
+        }
+
+        override fun onReceivedSslError(
+          view: WebView?,
+          handler: SslErrorHandler?,
+          error: SslError?,
+        ) {
+          val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+          android.util.Log.w(
+            "AuctionQuizWebView",
+            "popup SSL error primaryError=${error?.primaryError} host=$host",
+          )
+          handler?.cancel()
+        }
+
+        override fun onRenderProcessGone(
+          view: WebView?,
+          detail: RenderProcessGoneDetail?,
+        ): Boolean {
+          android.util.Log.e(
+            "AuctionQuizWebView",
+            "popup WebView renderer gone didCrash=${detail?.didCrash()}",
+          )
+          if (view != null) {
+            onClose(view)
+          }
+          return true
         }
       }
 
