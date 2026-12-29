@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.JsResult
@@ -87,6 +88,12 @@ fun AuctionQuizApp(
   var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
   var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var webViewGeneration by remember { mutableIntStateOf(0) }
+  var rendererTerminated by remember { mutableStateOf(false) }
+  var pendingRendererRecovery by remember { mutableStateOf(false) }
+  var lastSafeUrl by remember { mutableStateOf(launchTarget.url) }
+  var recentRecoveryTimestamps by remember { mutableStateOf<List<Long>>(emptyList()) }
+  val recoveryPolicy = remember { WebViewRecoveryPolicy() }
   val popupWindows = remember { mutableStateListOf<PopupWindowEntry>() }
   val snackbarHostState = remember { SnackbarHostState() }
   val coroutineScope = rememberCoroutineScope()
@@ -145,12 +152,39 @@ fun AuctionQuizApp(
       val index = popupWindows.indexOfFirst { it.webView === target }
       if (index >= 0) {
         popupWindows.removeAt(index)
-        target.stopLoading()
+        runCatching { target.stopLoading() }
         (target.parent as? android.view.ViewGroup)?.removeView(target)
-        target.removeAllViews()
-        target.post { target.destroy() }
+        runCatching { target.removeAllViews() }
+        target.post { runCatching { target.destroy() } }
       }
     }
+  }
+
+  val closeAllPopups: () -> Unit = remember {
+    {
+      popupWindows.toList().forEach { entry ->
+        runCatching { entry.webView.stopLoading() }
+        (entry.webView.parent as? android.view.ViewGroup)?.removeView(entry.webView)
+        runCatching { entry.webView.removeAllViews() }
+        entry.webView.post { runCatching { entry.webView.destroy() } }
+      }
+      popupWindows.clear()
+    }
+  }
+
+  val recreateMainWebView: () -> Unit = {
+    pendingRendererRecovery = false
+    rendererTerminated = false
+    hasLoadError = false
+    pageLoaded = false
+    webReady = false
+    isLoading = true
+    progress = 0
+    lastDispatchedPushMessageId = null
+    lastDispatchedNetworkStatus = null
+    bridgeRef?.resetWebAppReady()
+    closeAllPopups()
+    webViewGeneration += 1
   }
 
   val permissionLauncher =
@@ -191,14 +225,19 @@ fun AuctionQuizApp(
   }
 
   val reloadWebApp: () -> Unit = {
-    webViewRef?.let { webView ->
-      hasLoadError = false
-      webReady = false
-      webView.visibility = android.view.View.INVISIBLE
-      bridgeRef?.resetWebAppReady()
-      webView.clearCache(true)
-      webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
-      webView.reload()
+    if (rendererTerminated) {
+      recentRecoveryTimestamps = emptyList()
+      recreateMainWebView()
+    } else {
+      webViewRef?.let { webView ->
+        hasLoadError = false
+        webReady = false
+        webView.visibility = android.view.View.INVISIBLE
+        bridgeRef?.resetWebAppReady()
+        webView.clearCache(true)
+        webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        webView.reload()
+      }
     }
   }
 
@@ -316,7 +355,11 @@ fun AuctionQuizApp(
       pendingFileCallback = null
     }
 
-  val webView = remember {
+  val webView = remember(webViewGeneration) {
+    val initialUrl =
+      recoveryPolicy
+        .resolveRestoreUrl(lastSafeUrl, launchTarget.url)
+        .ifBlank { QuizNotificationHelper.QUIZ_URL }
     WebView(context)
       .apply {
         visibility = android.view.View.INVISIBLE
@@ -343,6 +386,9 @@ fun AuctionQuizApp(
         webViewClient =
           object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+              if (ExternalUrlHandler.isSafeHttpUrl(url)) {
+                lastSafeUrl = url!!.trim()
+              }
               val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
               android.util.Log.d(
                 "AuctionQuizWebView",
@@ -356,6 +402,9 @@ fun AuctionQuizApp(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+              if (ExternalUrlHandler.isSafeHttpUrl(url)) {
+                lastSafeUrl = url!!.trim()
+              }
               val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
               android.util.Log.d(
                 "AuctionQuizWebView",
@@ -441,13 +490,43 @@ fun AuctionQuizApp(
               view: WebView?,
               detail: RenderProcessGoneDetail?,
             ): Boolean {
+              if (view !== webViewRef || rendererTerminated) {
+                return true
+              }
+              val isForeground =
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+              val decision =
+                recoveryPolicy.decide(
+                  isForeground = isForeground,
+                  nowMs = SystemClock.elapsedRealtime(),
+                  recentRecoveryTimestampsMs = recentRecoveryTimestamps,
+                )
+              recentRecoveryTimestamps = decision.updatedTimestampsMs
               CrashReporter.recordWebViewRendererCrash(
                 context = context,
                 didCrash = detail?.didCrash() == true,
                 isPopup = false,
+                isForeground = isForeground,
+                lastUrl = lastSafeUrl,
+                recoveryStrategy = decision.strategy.analyticsKey,
+                recoveryAttempt = decision.attemptInWindow,
               )
+              closeAllPopups()
+              rendererTerminated = true
+              pageLoaded = false
               isLoading = false
-              hasLoadError = true
+              when (decision.strategy) {
+                RendererRecoveryStrategy.IMMEDIATE_RECREATE -> {
+                  recreateMainWebView()
+                }
+                RendererRecoveryStrategy.DEFERRED_ON_RESUME -> {
+                  pendingRendererRecovery = true
+                }
+                RendererRecoveryStrategy.FALLBACK_ERROR_SCREEN -> {
+                  pendingRendererRecovery = false
+                  hasLoadError = true
+                }
+              }
               return true
             }
 
@@ -486,6 +565,9 @@ fun AuctionQuizApp(
                   onClose = closePopupEntry,
                   onOpenNestedPopup = { nested -> popupWindows.add(nested) },
                   onExternalLaunchFailure = handleExternalLaunchFailure,
+                  isAppForeground = {
+                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                  },
                 )
               popupWindows.add(entry)
               transport.webView = entry.webView
@@ -553,45 +635,56 @@ fun AuctionQuizApp(
             }
           }
 
-        bridge.updateCurrentUrl(launchTarget.url)
-        loadUrl(launchTarget.url)
+        bridge.updateCurrentUrl(initialUrl)
+        loadUrl(initialUrl)
       }
       .also { webViewRef = it }
+  }
+
+  DisposableEffect(webView) {
+    onDispose {
+      runCatching { webView.stopLoading() }
+      runCatching { webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME) }
+      runCatching { webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME) }
+      (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+      runCatching { webView.destroy() }
+      if (webViewRef === webView) {
+        webViewRef = null
+      }
+    }
   }
 
   DisposableEffect(Unit) {
     onDispose {
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
-      popupWindows.toList().forEach { entry ->
-        entry.webView.stopLoading()
-        entry.webView.removeAllViews()
-        entry.webView.destroy()
-      }
-      popupWindows.clear()
-      webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME)
-      webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME)
-      webView.destroy()
-      webViewRef = null
+      closeAllPopups()
     }
   }
 
   var lastLoadedRequestId by remember { mutableIntStateOf(launchTarget.requestId) }
 
-  LaunchedEffect(launchTarget.requestId) {
+  LaunchedEffect(launchTarget.requestId, webView) {
     if (launchTarget.requestId != lastLoadedRequestId) {
       lastLoadedRequestId = launchTarget.requestId
-      hasLoadError = false
-      webReady = false
-      webView.visibility = android.view.View.INVISIBLE
-      bridge.resetWebAppReady()
-      bridge.updateCurrentUrl(launchTarget.url)
-      webView.loadUrl(launchTarget.url)
+      if (ExternalUrlHandler.isSafeHttpUrl(launchTarget.url)) {
+        lastSafeUrl = launchTarget.url
+      }
+      if (rendererTerminated) {
+        recreateMainWebView()
+      } else {
+        hasLoadError = false
+        webReady = false
+        webView.visibility = android.view.View.INVISIBLE
+        bridge.resetWebAppReady()
+        bridge.updateCurrentUrl(launchTarget.url)
+        webView.loadUrl(launchTarget.url)
+      }
     }
   }
 
   // Safety fallback: if onWebAppReady is not called within 6 seconds after page load, reveal WebView
-  LaunchedEffect(launchTarget.requestId, pageLoaded, hasLoadError) {
+  LaunchedEffect(launchTarget.requestId, pageLoaded, hasLoadError, webView) {
     if (pageLoaded && !webReady && !hasLoadError) {
       kotlinx.coroutines.delay(6000)
       if (!webReady && !hasLoadError) {
@@ -602,14 +695,14 @@ fun AuctionQuizApp(
     }
   }
 
-  LaunchedEffect(fcmToken, pageLoaded) {
+  LaunchedEffect(fcmToken, pageLoaded, webView) {
     val token = fcmToken
     if (pageLoaded && !token.isNullOrBlank()) {
       bridge.dispatchFcmToken(webView, token)
     }
   }
 
-  LaunchedEffect(pushMessage, pageLoaded) {
+  LaunchedEffect(pushMessage, pageLoaded, webView) {
     val message = pushMessage
     if (pageLoaded && message != null && message.id != lastDispatchedPushMessageId) {
       bridge.dispatchPushMessage(webView, message)
@@ -690,17 +783,23 @@ fun AuctionQuizApp(
     onDispose { stopObservingNetwork() }
   }
 
-  DisposableEffect(lifecycleOwner) {
+  DisposableEffect(lifecycleOwner, webView) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
-          webView.onResume()
-          webView.invalidate()
+          if (pendingRendererRecovery) {
+            recreateMainWebView()
+            return@LifecycleEventObserver
+          }
+          if (!rendererTerminated) {
+            webView.onResume()
+            webView.invalidate()
+          }
           popupWindows.lastOrNull()?.webView?.let { popup ->
             popup.onResume()
             popup.invalidate()
           }
-          if (pageLoaded) {
+          if (pageLoaded && !rendererTerminated) {
             val granted = QuizNotificationHelper.hasNotificationPermission(context)
             bridge.dispatchPermissionChanged(webView, granted)
             val currentNetwork = NetworkMonitor.getCurrentStatus(context)
@@ -716,7 +815,9 @@ fun AuctionQuizApp(
         }
         Lifecycle.Event.ON_PAUSE -> {
           popupWindows.lastOrNull()?.webView?.onPause()
-          webView.onPause()
+          if (!rendererTerminated) {
+            webView.onPause()
+          }
         }
         else -> Unit
       }
@@ -734,15 +835,20 @@ fun AuctionQuizApp(
     jsDialogState = jsDialogState,
     showNotificationPermissionPrompt = showNotificationPermissionPrompt,
     onClearErrorAndReload = {
-      hasLoadError = false
-      webReady = false
-      webView.visibility = android.view.View.INVISIBLE
-      bridge.resetWebAppReady()
-      if (webView.url.isNullOrBlank()) {
-        bridge.updateCurrentUrl(QuizNotificationHelper.QUIZ_URL)
-        webView.loadUrl(QuizNotificationHelper.QUIZ_URL)
+      if (rendererTerminated || pendingRendererRecovery) {
+        recentRecoveryTimestamps = emptyList()
+        recreateMainWebView()
       } else {
-        webView.reload()
+        hasLoadError = false
+        webReady = false
+        webView.visibility = android.view.View.INVISIBLE
+        bridge.resetWebAppReady()
+        if (webView.url.isNullOrBlank()) {
+          bridge.updateCurrentUrl(QuizNotificationHelper.QUIZ_URL)
+          webView.loadUrl(QuizNotificationHelper.QUIZ_URL)
+        } else {
+          webView.reload()
+        }
       }
     },
     onDismissJsDialog = { jsDialogState = null },
@@ -788,6 +894,7 @@ private fun createPopupWindowEntry(
   onClose: (WebView) -> Unit,
   onOpenNestedPopup: (PopupWindowEntry) -> Unit,
   onExternalLaunchFailure: (ExternalLaunchFailure) -> Unit,
+  isAppForeground: () -> Boolean,
 ): PopupWindowEntry {
   val currentUrlState = mutableStateOf("")
   val popupWebView =
@@ -894,6 +1001,10 @@ private fun createPopupWindowEntry(
               context = context,
               didCrash = detail?.didCrash() == true,
               isPopup = true,
+              isForeground = isAppForeground(),
+              lastUrl = currentUrlState.value,
+              recoveryStrategy = "close_popup",
+              recoveryAttempt = 0,
             )
             if (view != null) {
               onClose(view)
@@ -917,6 +1028,7 @@ private fun createPopupWindowEntry(
                 onClose = onClose,
                 onOpenNestedPopup = onOpenNestedPopup,
                 onExternalLaunchFailure = onExternalLaunchFailure,
+                isAppForeground = isAppForeground,
               )
             onOpenNestedPopup(nested)
             transport.webView = nested.webView

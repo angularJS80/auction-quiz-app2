@@ -92,10 +92,15 @@ fun QuizWebViewScreen(
         .background(MaterialTheme.colorScheme.background)
         .windowInsetsPadding(WindowInsets.safeDrawing)
   ) {
-    AndroidView(
-      factory = { webView },
-      modifier = Modifier.fillMaxSize().testTag("auction_quiz_webview"),
-    )
+    key(webView) {
+      AndroidView(
+        factory = {
+          (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+          webView
+        },
+        modifier = Modifier.fillMaxSize().testTag("auction_quiz_webview"),
+      )
+    }
 
     if (popupWebView != null) {
       Column(
