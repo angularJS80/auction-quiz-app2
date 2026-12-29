@@ -94,6 +94,15 @@ object QuizNotificationHelper {
 
   private fun registerTopicChannels(manager: NotificationManager, topics: List<FcmTopicItem>) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val activeTopicSet = topics.filter { it.active && isValidFcmTopic(it.fcmTopic) }.map { topicChannelId(it.fcmTopic) }.toSet()
+
+    // Prune stale channels left over from older backend topic versions
+    manager.notificationChannels
+      .filter { it.id.startsWith("auction_quiz_topic_") && it.id !in activeTopicSet }
+      .forEach { staleChannel ->
+        runCatching { manager.deleteNotificationChannel(staleChannel.id) }
+      }
+
     topics
       .filter { it.active && isValidFcmTopic(it.fcmTopic) }
       .forEach { topic ->
