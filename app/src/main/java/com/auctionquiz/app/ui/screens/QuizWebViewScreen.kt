@@ -6,7 +6,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -27,13 +30,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,17 +52,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.auctionquiz.app.R
+import com.auctionquiz.app.notifications.FcmTopicItem
 import com.auctionquiz.app.ui.components.FlyingHouseBookLoadingBar
 
 data class JsDialogState(
@@ -78,6 +88,11 @@ fun QuizWebViewScreen(
   onDismissJsDialog: () -> Unit,
   onConfirmNotificationPermission: () -> Unit,
   onDismissNotificationPermission: () -> Unit,
+  pendingConsentTopics: List<FcmTopicItem> = emptyList(),
+  isIncrementalNewTopics: Boolean = false,
+  onSubmitTopicConsent: (Map<String, Boolean>) -> Unit = {},
+  onDeclineAllTopics: () -> Unit = {},
+  onDismissTopicConsentForSession: () -> Unit = {},
   popupWebView: WebView? = null,
   popupUrl: String = "",
   onClosePopup: () -> Unit = {},
@@ -291,7 +306,127 @@ fun QuizWebViewScreen(
     )
   }
 
-  if (showNotificationPermissionPrompt) {
+  if (pendingConsentTopics.isNotEmpty()) {
+    val selections =
+      remember(pendingConsentTopics) {
+        mutableStateMapOf<String, Boolean>().apply {
+          pendingConsentTopics.forEach { topic -> put(topic.fcmTopic, topic.defaultEnabled) }
+        }
+      }
+    val titleRes =
+      if (isIncrementalNewTopics) {
+        R.string.notification_topics_consent_new_title
+      } else {
+        R.string.notification_topics_consent_title
+      }
+    val descriptionRes =
+      if (isIncrementalNewTopics) {
+        R.string.notification_topics_consent_new_description
+      } else {
+        R.string.notification_topics_consent_description
+      }
+
+    AlertDialog(
+      onDismissRequest = onDismissTopicConsentForSession,
+      icon = {
+        Icon(
+          imageVector = Icons.Filled.NotificationsActive,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.secondary,
+        )
+      },
+      title = { Text(text = stringResource(titleRes)) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(
+            text = stringResource(descriptionRes),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+          ) {
+            pendingConsentTopics.forEach { topic ->
+              val checked = selections[topic.fcmTopic] ?: topic.defaultEnabled
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color =
+                  if (checked) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                  } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                  },
+                border =
+                  BorderStroke(
+                    width = 1.dp,
+                    color =
+                      if (checked) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                      } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                      },
+                  ),
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Checkbox) {
+                      selections[topic.fcmTopic] = !checked
+                    }
+                    .testTag("topic_consent_item_${topic.code}"),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                  Checkbox(
+                    checked = checked,
+                    onCheckedChange = null,
+                  )
+                  Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    Text(
+                      text = topic.label,
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (topic.description.isNotBlank()) {
+                      Text(
+                        text = topic.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { onSubmitTopicConsent(selections.toMap()) },
+          modifier = Modifier.testTag("topic_consent_confirm_button"),
+        ) {
+          Text(text = stringResource(R.string.notification_topics_consent_confirm))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = onDeclineAllTopics,
+          modifier = Modifier.testTag("topic_consent_decline_button"),
+        ) {
+          Text(text = stringResource(R.string.notification_topics_consent_decline_all))
+        }
+      },
+      modifier = Modifier.testTag("topic_consent_dialog"),
+    )
+  } else if (showNotificationPermissionPrompt) {
     AlertDialog(
       onDismissRequest = onDismissNotificationPermission,
       title = { Text(text = stringResource(R.string.notification_permission_title)) },

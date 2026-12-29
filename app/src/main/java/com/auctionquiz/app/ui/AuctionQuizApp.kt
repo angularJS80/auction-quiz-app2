@@ -27,7 +27,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.core.app.ActivityCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -78,6 +80,7 @@ fun AuctionQuizApp(
   val launchTarget by viewModel.launchTarget.collectAsStateWithLifecycle()
   val fcmToken by viewModel.fcmToken.collectAsStateWithLifecycle()
   val pushMessage by viewModel.pushMessage.collectAsStateWithLifecycle()
+  val topicConsentState by viewModel.topicConsentPromptState.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   var progress by remember { mutableIntStateOf(0) }
@@ -154,26 +157,6 @@ fun AuctionQuizApp(
     }
   }
 
-  val permissionLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      if (granted) {
-        viewModel.refreshFcmToken()
-      }
-      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, granted) }
-    }
-
-  val requestNotificationPermission: () -> Unit = {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      if (QuizNotificationHelper.hasNotificationPermission(context)) {
-        webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
-      } else {
-        showNotificationPermissionPrompt = true
-      }
-    } else {
-      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
-    }
-  }
-
   val openNotificationSettings: () -> Unit = {
     val intent =
       Intent().apply {
@@ -188,6 +171,48 @@ fun AuctionQuizApp(
     try {
       context.startActivity(intent)
     } catch (_: Exception) {
+    }
+  }
+
+  val permissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        viewModel.refreshFcmToken()
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val activity = context.findActivity()
+        val permanentlyDenied =
+          activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
+              activity,
+              Manifest.permission.POST_NOTIFICATIONS,
+            )
+        if (permanentlyDenied) {
+          coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result =
+              snackbarHostState.showSnackbar(
+                message = context.getString(R.string.notification_permission_settings_notice),
+                actionLabel = context.getString(R.string.notification_permission_open_settings),
+                duration = SnackbarDuration.Long,
+              )
+            if (result == SnackbarResult.ActionPerformed) {
+              openNotificationSettings()
+            }
+          }
+        }
+      }
+      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, granted) }
+    }
+
+  val requestNotificationPermission: () -> Unit = {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      if (QuizNotificationHelper.hasNotificationPermission(context)) {
+        webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
+      } else {
+        showNotificationPermissionPrompt = true
+      }
+    } else {
+      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
     }
   }
 
@@ -297,13 +322,20 @@ fun AuctionQuizApp(
     } catch (e: Throwable) {
       android.util.Log.w("AuctionQuizApp", "AdMob initialization bypassed", e)
     }
+  }
+
+  LaunchedEffect(topicConsentState.fetchCompleted) {
+    if (!topicConsentState.fetchCompleted || hasRequestedNotificationPermission) {
+      return@LaunchedEffect
+    }
+    hasRequestedNotificationPermission = true
     try {
       if (
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-          !hasRequestedNotificationPermission &&
+        topicConsentState.pendingTopics.isEmpty() &&
+          !viewModel.hasAnyConfiguredTopic() &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
           !QuizNotificationHelper.hasNotificationPermission(context)
       ) {
-        hasRequestedNotificationPermission = true
         requestNotificationPermission()
       }
     } catch (e: Throwable) {
@@ -759,6 +791,25 @@ fun AuctionQuizApp(
     onDismissNotificationPermission = {
       showNotificationPermissionPrompt = false
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
+    },
+    pendingConsentTopics = topicConsentState.pendingTopics,
+    isIncrementalNewTopics = topicConsentState.isIncrementalNewTopics,
+    onSubmitTopicConsent = { decisions ->
+      viewModel.submitTopicConsent(decisions) { subscribedAny ->
+        if (
+          subscribedAny &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !QuizNotificationHelper.hasNotificationPermission(context)
+        ) {
+          permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }
+    },
+    onDeclineAllTopics = {
+      viewModel.declineAllPendingTopics()
+    },
+    onDismissTopicConsentForSession = {
+      viewModel.dismissPendingTopicsForSession()
     },
     popupWebView = popupWindows.lastOrNull()?.webView,
     popupUrl = popupWindows.lastOrNull()?.currentUrl?.value.orEmpty(),
