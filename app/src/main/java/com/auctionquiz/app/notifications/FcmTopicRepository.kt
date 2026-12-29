@@ -221,12 +221,41 @@ class FcmTopicStore(context: Context) {
     )
   }
 
+  @Synchronized
+  fun saveCachedTopics(topics: List<FcmTopicItem>) {
+    val array = JSONArray()
+    topics.forEach { item ->
+      array.put(
+        JSONObject().apply {
+          put("code", item.code)
+          put("fcmTopic", item.fcmTopic)
+          put("label", item.label)
+          put("description", item.description)
+          put("category", item.category)
+          put("defaultEnabled", item.defaultEnabled)
+          put("consentRequired", item.consentRequired)
+          put("active", item.active)
+          put("sortOrder", item.sortOrder)
+        }
+      )
+    }
+    prefs.edit().putString(KEY_CACHED_TOPICS_JSON, array.toString()).apply()
+  }
+
+  @Synchronized
+  fun getCachedTopics(): List<FcmTopicItem> {
+    val raw = prefs.getString(KEY_CACHED_TOPICS_JSON, null)?.trim().orEmpty()
+    if (raw.isEmpty()) return emptyList()
+    return FcmTopicParser.parseResponse(raw).getOrDefault(emptyList())
+  }
+
   companion object {
     private const val PREFS_NAME = "auction_quiz_fcm_topics_prefs"
     private const val KEY_CONSENTED_TOPICS = "consented_topics"
     private const val KEY_DECLINED_TOPICS = "declined_topics"
     private const val KEY_KNOWN_TOPICS = "known_topics"
     private const val KEY_HAS_TOPICS_SNAPSHOT = "has_topics_snapshot"
+    private const val KEY_CACHED_TOPICS_JSON = "cached_topics_json"
   }
 }
 

@@ -80,7 +80,6 @@ fun AuctionQuizApp(
   val launchTarget by viewModel.launchTarget.collectAsStateWithLifecycle()
   val fcmToken by viewModel.fcmToken.collectAsStateWithLifecycle()
   val pushMessage by viewModel.pushMessage.collectAsStateWithLifecycle()
-  val topicConsentState by viewModel.topicConsentPromptState.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   var progress by remember { mutableIntStateOf(0) }
@@ -322,20 +321,13 @@ fun AuctionQuizApp(
     } catch (e: Throwable) {
       android.util.Log.w("AuctionQuizApp", "AdMob initialization bypassed", e)
     }
-  }
-
-  LaunchedEffect(topicConsentState.fetchCompleted) {
-    if (!topicConsentState.fetchCompleted || hasRequestedNotificationPermission) {
-      return@LaunchedEffect
-    }
-    hasRequestedNotificationPermission = true
     try {
       if (
-        topicConsentState.pendingTopics.isEmpty() &&
-          !viewModel.hasAnyConfiguredTopic() &&
-          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          !hasRequestedNotificationPermission &&
           !QuizNotificationHelper.hasNotificationPermission(context)
       ) {
+        hasRequestedNotificationPermission = true
         requestNotificationPermission()
       }
     } catch (e: Throwable) {
@@ -791,25 +783,6 @@ fun AuctionQuizApp(
     onDismissNotificationPermission = {
       showNotificationPermissionPrompt = false
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
-    },
-    pendingConsentTopics = topicConsentState.pendingTopics,
-    isIncrementalNewTopics = topicConsentState.isIncrementalNewTopics,
-    onSubmitTopicConsent = { decisions ->
-      viewModel.submitTopicConsent(decisions) { subscribedAny ->
-        if (
-          subscribedAny &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !QuizNotificationHelper.hasNotificationPermission(context)
-        ) {
-          permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-      }
-    },
-    onDeclineAllTopics = {
-      viewModel.declineAllPendingTopics()
-    },
-    onDismissTopicConsentForSession = {
-      viewModel.dismissPendingTopicsForSession()
     },
     popupWebView = popupWindows.lastOrNull()?.webView,
     popupUrl = popupWindows.lastOrNull()?.currentUrl?.value.orEmpty(),

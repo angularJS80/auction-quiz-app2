@@ -47,6 +47,10 @@ object QuizNotificationHelper {
     }
   }
 
+  fun topicChannelId(fcmTopic: String): String {
+    return "auction_quiz_topic_${fcmTopic.trim()}"
+  }
+
   fun ensureNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
@@ -65,10 +69,82 @@ object QuizNotificationHelper {
               }
           manager.createNotificationChannel(channel)
         }
+        val cachedTopics = FcmTopicStore(context).getCachedTopics()
+        if (cachedTopics.isNotEmpty()) {
+          registerTopicChannels(manager, cachedTopics)
+        }
       } catch (e: Throwable) {
         android.util.Log.w("QuizNotificationHelper", "NotificationChannel creation failed", e)
       }
     }
+  }
+
+  fun syncTopicNotificationChannels(context: Context, topics: List<FcmTopicItem>) {
+    ensureNotificationChannel(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        val manager =
+          context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        registerTopicChannels(manager, topics)
+      } catch (e: Throwable) {
+        android.util.Log.w("QuizNotificationHelper", "Topic NotificationChannel sync failed", e)
+      }
+    }
+  }
+
+  private fun registerTopicChannels(manager: NotificationManager, topics: List<FcmTopicItem>) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    topics
+      .filter { it.active && isValidFcmTopic(it.fcmTopic) }
+      .forEach { topic ->
+        val channelId = topicChannelId(topic.fcmTopic)
+        val channelName = topic.label.ifBlank { topic.fcmTopic }
+        val channel =
+          NotificationChannel(
+              channelId,
+              channelName,
+              NotificationManager.IMPORTANCE_HIGH,
+            )
+            .apply {
+              if (topic.description.isNotBlank()) {
+                description = topic.description
+              }
+              enableVibration(true)
+            }
+        manager.createNotificationChannel(channel)
+      }
+  }
+
+  fun resolveNotificationChannelId(
+    context: Context,
+    remoteMessageFrom: String?,
+    data: Map<String, String>,
+  ): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return CHANNEL_ID
+    val manager =
+      context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        ?: return CHANNEL_ID
+
+    val topicFromSender =
+      remoteMessageFrom?.trim()?.takeIf { it.startsWith("/topics/") }?.removePrefix("/topics/")
+    val candidates =
+      listOfNotNull(
+        topicFromSender,
+        data["fcmTopic"],
+        data["topic"],
+        data["topicCode"],
+        data["code"],
+      )
+
+    for (rawCandidate in candidates) {
+      val trimmed = rawCandidate.trim()
+      if (!isValidFcmTopic(trimmed)) continue
+      val candidateChannelId = topicChannelId(trimmed)
+      if (manager.getNotificationChannel(candidateChannelId) != null) {
+        return candidateChannelId
+      }
+    }
+    return CHANNEL_ID
   }
 
   @SuppressLint("MissingPermission")
@@ -78,12 +154,14 @@ object QuizNotificationHelper {
     body: String?,
     data: Map<String, String>,
     rawTargetUrl: String?,
+    remoteMessageFrom: String? = null,
   ): Boolean {
     if (!hasNotificationPermission(context)) {
       return false
     }
 
     ensureNotificationChannel(context)
+    val channelId = resolveNotificationChannelId(context, remoteMessageFrom, data)
 
     val safeUrl = resolveSafeQuizUrl(rawTargetUrl)
     val resolvedTitle =
@@ -114,7 +192,7 @@ object QuizNotificationHelper {
       )
 
     val builder =
-      NotificationCompat.Builder(context, CHANNEL_ID)
+      NotificationCompat.Builder(context, channelId)
         .setSmallIcon(R.drawable.ic_notification_quiz)
         .setColor(ContextCompat.getColor(context, R.color.notification_accent))
         .setContentTitle(resolvedTitle)

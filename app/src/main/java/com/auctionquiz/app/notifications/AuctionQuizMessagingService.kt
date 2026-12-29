@@ -39,6 +39,7 @@ class AuctionQuizMessagingService : FirebaseMessagingService() {
       body = body,
       data = data,
       rawTargetUrl = rawUrl,
+      remoteMessageFrom = remoteMessage.from,
     )
   }
 }

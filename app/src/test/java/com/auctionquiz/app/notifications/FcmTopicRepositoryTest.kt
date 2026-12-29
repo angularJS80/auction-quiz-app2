@@ -1,9 +1,11 @@
 package com.auctionquiz.app.notifications
 
+import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -181,5 +183,66 @@ class FcmTopicRepositoryTest {
     assertEquals(true, store.getDecision("notice"))
     assertEquals(setOf("today_question", "notice"), store.getConsentedTopics())
     assertTrue(store.resolveNewlyAddedTopics(expandedTopics).newlyAddedConsentTopics.isEmpty())
+  }
+
+  @Test
+  fun `syncTopicNotificationChannels registers system channels with topic labels and routes messages`() {
+    val topics =
+      listOf(
+        FcmTopicItem(
+          code = "comment",
+          fcmTopic = "comment",
+          label = "의견·답변 알림",
+          description = "문항에 새로운 의견·답변이 등록되었을 때 알림을 받습니다.",
+          category = "community",
+          defaultEnabled = true,
+          consentRequired = true,
+          active = true,
+          sortOrder = 1,
+        ),
+        FcmTopicItem(
+          code = "today_question",
+          fcmTopic = "today_question",
+          label = "오늘의 문제 알림",
+          description = "새로운 오늘의 문제가 도착했을 때 알림을 받습니다.",
+          category = "quiz",
+          defaultEnabled = true,
+          consentRequired = true,
+          active = true,
+          sortOrder = 2,
+        ),
+      )
+
+    store.saveCachedTopics(topics)
+    assertEquals(2, store.getCachedTopics().size)
+
+    QuizNotificationHelper.syncTopicNotificationChannels(context, topics)
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    val commentChannel = manager.getNotificationChannel("auction_quiz_topic_comment")
+    assertNotNull(commentChannel)
+    assertEquals("의견·답변 알림", commentChannel?.name?.toString())
+    assertEquals("문항에 새로운 의견·답변이 등록되었을 때 알림을 받습니다.", commentChannel?.description)
+
+    val todayChannel = manager.getNotificationChannel("auction_quiz_topic_today_question")
+    assertNotNull(todayChannel)
+    assertEquals("오늘의 문제 알림", todayChannel?.name?.toString())
+
+    assertEquals(
+      "auction_quiz_topic_comment",
+      QuizNotificationHelper.resolveNotificationChannelId(context, "/topics/comment", emptyMap()),
+    )
+    assertEquals(
+      "auction_quiz_topic_today_question",
+      QuizNotificationHelper.resolveNotificationChannelId(
+        context,
+        null,
+        mapOf("fcmTopic" to "today_question"),
+      ),
+    )
+    assertEquals(
+      QuizNotificationHelper.CHANNEL_ID,
+      QuizNotificationHelper.resolveNotificationChannelId(context, null, emptyMap()),
+    )
   }
 }
