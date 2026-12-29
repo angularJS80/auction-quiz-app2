@@ -2,13 +2,18 @@ package com.auctionquiz.app.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.provider.Settings
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
@@ -30,6 +35,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -47,6 +53,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.auctionquiz.app.R
 import com.auctionquiz.app.ads.AdMobManager
 import com.auctionquiz.app.ads.findActivity
@@ -61,6 +68,7 @@ import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.auctionquiz.app.ui.screens.JsDialogState
 import com.auctionquiz.app.ui.screens.QuizWebViewScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -97,10 +105,33 @@ fun AuctionQuizApp(
   var webReady by remember { mutableStateOf(false) }
   var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
   var lastDispatchedNetworkStatus by remember { mutableStateOf<NetworkStatus?>(null) }
+  var lastDispatchedPermissionSignature by remember { mutableStateOf<String?>(null) }
+  var lastKnownPermissionGranted by remember { mutableStateOf<Boolean?>(null) }
 
   val identityStore = remember(context) { DeviceIdentityStore(context) }
 
   var bridgeRef by remember { mutableStateOf<QuizWebBridge?>(null) }
+
+  val syncNotificationStateToWeb: (Boolean) -> Unit = { forceDispatch ->
+    val currentGranted = QuizNotificationHelper.hasNotificationPermission(context)
+    val currentSignature = QuizNotificationHelper.buildPermissionChangeSignature(context)
+    if (currentGranted && lastKnownPermissionGranted == false) {
+      viewModel.refreshFcmToken()
+      viewModel.syncNotificationChannels()
+    }
+    lastKnownPermissionGranted = currentGranted
+    val view = webViewRef
+    val currentBridge = bridgeRef
+    if (
+      pageLoaded &&
+        view != null &&
+        currentBridge != null &&
+        (forceDispatch || currentSignature != lastDispatchedPermissionSignature)
+    ) {
+      lastDispatchedPermissionSignature = currentSignature
+      currentBridge.dispatchPermissionChanged(view, currentGranted)
+    }
+  }
 
   val showNotice: (String) -> Unit = remember(snackbarHostState, coroutineScope) {
     { message ->
@@ -200,18 +231,18 @@ fun AuctionQuizApp(
           }
         }
       }
-      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, granted) }
+      syncNotificationStateToWeb(true)
     }
 
   val requestNotificationPermission: () -> Unit = {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       if (QuizNotificationHelper.hasNotificationPermission(context)) {
-        webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
+        syncNotificationStateToWeb(true)
       } else {
         showNotificationPermissionPrompt = true
       }
     } else {
-      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, true) }
+      syncNotificationStateToWeb(true)
     }
   }
 
@@ -303,6 +334,7 @@ fun AuctionQuizApp(
             webViewRef?.let { view ->
               view.visibility = android.view.View.VISIBLE
               it.dispatchWebAppReadySync(view, payloadJson)
+              syncNotificationStateToWeb(false)
             }
           }
         }
@@ -397,6 +429,10 @@ fun AuctionQuizApp(
               pageLoaded = true
               isLoading = false
               if (view != null) {
+                lastKnownPermissionGranted =
+                  QuizNotificationHelper.hasNotificationPermission(context)
+                lastDispatchedPermissionSignature =
+                  QuizNotificationHelper.buildPermissionChangeSignature(context)
                 bridge.dispatchDeviceReady(view)
                 bridge.injectWebReadyReceiver(view)
                 val currentNetwork = NetworkMonitor.getCurrentStatus(context)
@@ -720,6 +756,52 @@ fun AuctionQuizApp(
     onDispose { stopObservingNetwork() }
   }
 
+  DisposableEffect(context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+      onDispose {}
+    } else {
+      val receiver =
+        object : BroadcastReceiver() {
+          override fun onReceive(ctx: Context?, intent: Intent?) {
+            syncNotificationStateToWeb(false)
+          }
+        }
+      val filter =
+        IntentFilter().apply {
+          addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
+          addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        }
+      ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+      onDispose {
+        runCatching { context.unregisterReceiver(receiver) }
+      }
+    }
+  }
+
+  DisposableEffect(webView) {
+    val focusListener =
+      ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+        if (hasFocus) {
+          syncNotificationStateToWeb(false)
+        }
+      }
+    webView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+    onDispose {
+      if (webView.viewTreeObserver.isAlive) {
+        webView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+      }
+    }
+  }
+
+  LaunchedEffect(lifecycleOwner) {
+    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      while (true) {
+        delay(1000)
+        syncNotificationStateToWeb(false)
+      }
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
@@ -731,8 +813,7 @@ fun AuctionQuizApp(
             popup.invalidate()
           }
           if (pageLoaded) {
-            val granted = QuizNotificationHelper.hasNotificationPermission(context)
-            bridge.dispatchPermissionChanged(webView, granted)
+            syncNotificationStateToWeb(true)
             val currentNetwork = NetworkMonitor.getCurrentStatus(context)
             if (currentNetwork != lastDispatchedNetworkStatus) {
               lastDispatchedNetworkStatus = currentNetwork
@@ -782,7 +863,7 @@ fun AuctionQuizApp(
     },
     onDismissNotificationPermission = {
       showNotificationPermissionPrompt = false
-      webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
+      syncNotificationStateToWeb(true)
     },
     popupWebView = popupWindows.lastOrNull()?.webView,
     popupUrl = popupWindows.lastOrNull()?.currentUrl?.value.orEmpty(),

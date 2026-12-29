@@ -5,8 +5,11 @@ import android.content.SharedPreferences
 import android.os.Build
 import com.auctionquiz.app.BuildConfig
 import com.auctionquiz.app.network.NetworkMonitor
+import com.auctionquiz.app.notifications.QuizNotificationHelper
+import com.auctionquiz.app.notifications.TopicChannelStatus
 import com.google.firebase.FirebaseApp
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class DeviceIdentityInfo(
@@ -21,10 +24,25 @@ data class DeviceIdentityInfo(
   val fcmToken: String?,
   val fcmConfigured: Boolean,
   val notificationPermission: String,
+  val notificationChannels: List<TopicChannelStatus> = emptyList(),
   val isOnline: Boolean = true,
   val networkType: String = "none",
 ) {
   fun toJsonString(): String {
+    val channelsJson =
+      JSONArray().apply {
+        notificationChannels.forEach { channel ->
+          put(
+            JSONObject().apply {
+              put("fcmTopic", channel.fcmTopic)
+              put("channelId", channel.channelId)
+              put("name", channel.name)
+              put("enabled", channel.enabled)
+              put("importance", channel.importance)
+            }
+          )
+        }
+      }
     return JSONObject()
       .apply {
         put("deviceId", deviceId)
@@ -38,6 +56,7 @@ data class DeviceIdentityInfo(
         put("fcmToken", fcmToken ?: JSONObject.NULL)
         put("fcmConfigured", fcmConfigured)
         put("notificationPermission", notificationPermission)
+        put("notificationChannels", channelsJson)
         put("isOnline", isOnline)
         put("networkType", networkType)
       }
@@ -90,6 +109,7 @@ class DeviceIdentityStore(private val context: Context) {
       fcmToken = getFcmToken(),
       fcmConfigured = isFirebaseConfigured(),
       notificationPermission = if (hasNotificationPermission) "granted" else "denied",
+      notificationChannels = QuizNotificationHelper.getTopicChannelStatuses(context),
       isOnline = networkStatus.online,
       networkType = networkStatus.networkType,
     )

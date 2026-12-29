@@ -18,6 +18,14 @@ import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 
+data class TopicChannelStatus(
+  val fcmTopic: String,
+  val channelId: String,
+  val name: String,
+  val enabled: Boolean,
+  val importance: Int,
+)
+
 object QuizNotificationHelper {
   const val QUIZ_HOST = "auction-quiz.unbone80.workers.dev"
   const val QUIZ_URL = "https://$QUIZ_HOST"
@@ -36,15 +44,69 @@ object QuizNotificationHelper {
 
   fun hasNotificationPermission(context: Context): Boolean {
     return try {
+      val notificationsEnabled =
+        NotificationManagerCompat.from(context.applicationContext).areNotificationsEnabled()
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-          PackageManager.PERMISSION_GRANTED
+        val runtimeGranted =
+          ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        runtimeGranted && notificationsEnabled
       } else {
-        true
+        notificationsEnabled
       }
     } catch (_: Throwable) {
       false
     }
+  }
+
+  fun getTopicChannelStatuses(context: Context): List<TopicChannelStatus> {
+    val appNotificationsEnabled = hasNotificationPermission(context)
+    val cachedTopics = FcmTopicStore(context).getCachedTopics().filter { it.active && isValidFcmTopic(it.fcmTopic) }
+    val sortOrderByTopic = cachedTopics.mapIndexed { index, item -> item.fcmTopic to index }.toMap()
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+          ?: return emptyList()
+      return manager.notificationChannels
+        .filter { it.id.startsWith(TOPIC_CHANNEL_PREFIX) }
+        .map { channel ->
+          val fcmTopic = channel.id.removePrefix(TOPIC_CHANNEL_PREFIX)
+          val enabled =
+            appNotificationsEnabled && channel.importance != NotificationManager.IMPORTANCE_NONE
+          TopicChannelStatus(
+            fcmTopic = fcmTopic,
+            channelId = channel.id,
+            name = channel.name?.toString().orEmpty().ifBlank { fcmTopic },
+            enabled = enabled,
+            importance = channel.importance,
+          )
+        }
+        .sortedWith(
+          compareBy(
+            { sortOrderByTopic[it.fcmTopic] ?: Int.MAX_VALUE },
+            { it.fcmTopic },
+          )
+        )
+    }
+
+    return cachedTopics.map { topic ->
+      TopicChannelStatus(
+        fcmTopic = topic.fcmTopic,
+        channelId = topicChannelId(topic.fcmTopic),
+        name = topic.label.ifBlank { topic.fcmTopic },
+        enabled = appNotificationsEnabled,
+        importance = NotificationManagerCompat.IMPORTANCE_HIGH,
+      )
+    }
+  }
+
+  fun buildPermissionChangeSignature(context: Context): String {
+    val granted = hasNotificationPermission(context)
+    val channelStates =
+      getTopicChannelStatuses(context)
+        .joinToString(",") { "${it.fcmTopic}:${it.enabled}:${it.importance}" }
+    return "$granted|$channelStates"
   }
 
   private const val TOPIC_CHANNEL_PREFIX = "auction_quiz_topic_"

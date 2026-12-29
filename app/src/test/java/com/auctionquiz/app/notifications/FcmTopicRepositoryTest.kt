@@ -262,5 +262,48 @@ class FcmTopicRepositoryTest {
       "auction_quiz_topic_comment",
       QuizNotificationHelper.resolveNotificationChannelId(context, null, emptyMap()),
     )
+
+    val statuses = QuizNotificationHelper.getTopicChannelStatuses(context)
+    assertEquals(2, statuses.size)
+    assertEquals(listOf("comment", "today_question"), statuses.map { it.fcmTopic })
+
+    val signatureBefore = QuizNotificationHelper.buildPermissionChangeSignature(context)
+    commentChannel?.importance = NotificationManager.IMPORTANCE_NONE
+    manager.createNotificationChannel(commentChannel!!)
+    val signatureAfter = QuizNotificationHelper.buildPermissionChangeSignature(context)
+    assertFalse(signatureBefore == signatureAfter)
+  }
+
+  @Test
+  fun `DeviceIdentityInfo serializes notificationChannels cleanly`() {
+    val info =
+      com.auctionquiz.app.data.DeviceIdentityInfo(
+        deviceId = "dev-1",
+        packageName = "com.auctionquiz.app",
+        appVersion = "1.0",
+        appVersionCode = 6,
+        osVersion = "15",
+        sdkInt = 35,
+        deviceModel = "Pixel",
+        fcmToken = null,
+        fcmConfigured = false,
+        notificationPermission = "granted",
+        notificationChannels =
+          listOf(
+            TopicChannelStatus(
+              fcmTopic = "comment",
+              channelId = "auction_quiz_topic_comment",
+              name = "의견·답변 알림",
+              enabled = true,
+              importance = NotificationManager.IMPORTANCE_HIGH,
+            )
+          ),
+      )
+
+    val json = org.json.JSONObject(info.toJsonString())
+    val channels = json.getJSONArray("notificationChannels")
+    assertEquals(1, channels.length())
+    assertEquals("comment", channels.getJSONObject(0).getString("fcmTopic"))
+    assertTrue(channels.getJSONObject(0).getBoolean("enabled"))
   }
 }
