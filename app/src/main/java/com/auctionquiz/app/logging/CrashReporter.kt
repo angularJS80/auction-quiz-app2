@@ -17,6 +17,49 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 object CrashReporter {
 
   private const val TAG = "CrashReporter"
+  private const val PREFS_NAME = "crashlytics_verification_prefs"
+  private const val KEY_LAST_SENT_BUILD = "last_sent_build_id"
+
+  fun sendBuildVerificationTestOnce(context: Context) {
+    val buildId = "${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}_${BuildConfig.BUILD_TYPE}"
+    val prefs =
+      runCatching { context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+        .getOrNull() ?: return
+    if (prefs.getString(KEY_LAST_SENT_BUILD, null) == buildId) {
+      return
+    }
+
+    var recorded = false
+    withCrashlytics(context) { crashlytics ->
+      val webViewInfo = getWebViewPackageInfo()
+      val keys =
+        CustomKeysAndValues.Builder()
+          .putString("event_source", "build_verification_test")
+          .putString("build_id", buildId)
+          .putString("build_type", BuildConfig.BUILD_TYPE)
+          .putString("device_manufacturer", Build.MANUFACTURER.orEmpty())
+          .putString("device_model", Build.MODEL.orEmpty())
+          .putString("android_release", Build.VERSION.RELEASE.orEmpty())
+          .putInt("android_sdk_int", Build.VERSION.SDK_INT)
+          .putString("app_version_name", BuildConfig.VERSION_NAME)
+          .putInt("app_version_code", BuildConfig.VERSION_CODE)
+          .putString("webview_package", webViewInfo.first)
+          .putString("webview_version", webViewInfo.second)
+          .build()
+      crashlytics.setCustomKeys(keys)
+      crashlytics.log("build_verification_test buildId=$buildId")
+      crashlytics.recordException(
+        IllegalStateException("Crashlytics build verification test ($buildId)")
+      )
+      crashlytics.sendUnsentReports()
+      recorded = true
+    }
+
+    if (recorded) {
+      prefs.edit().putString(KEY_LAST_SENT_BUILD, buildId).apply()
+      Log.i(TAG, "Sent one-time Crashlytics verification test for build=$buildId")
+    }
+  }
 
   fun recordExternalLaunchFailure(
     context: Context,

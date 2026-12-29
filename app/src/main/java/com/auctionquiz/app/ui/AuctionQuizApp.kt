@@ -57,7 +57,9 @@ import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.auctionquiz.app.ui.screens.JsDialogState
 import com.auctionquiz.app.ui.screens.QuizWebViewScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class PopupWindowEntry(
   val webView: WebView,
@@ -282,6 +284,13 @@ fun AuctionQuizApp(
     }
 
   LaunchedEffect(Unit) {
+    try {
+      withContext(Dispatchers.IO) {
+        CrashReporter.sendBuildVerificationTestOnce(context)
+      }
+    } catch (e: Throwable) {
+      android.util.Log.w("AuctionQuizApp", "Crashlytics verification test skipped", e)
+    }
     try {
       adMobManager.initialize(context)
     } catch (e: Throwable) {
