@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.auctionquiz.app.R
 import com.auctionquiz.app.ui.components.FlyingHouseBookLoadingBar
+import com.google.android.gms.ads.AdView
 
 data class JsDialogState(
   val message: String,
@@ -82,20 +86,52 @@ fun QuizWebViewScreen(
   popupUrl: String = "",
   onClosePopup: () -> Unit = {},
   onOpenPopupInBrowser: () -> Unit = {},
+  topBannerAdView: AdView? = null,
+  topBannerLoaded: Boolean = false,
+  bottomBannerAdView: AdView? = null,
+  bottomBannerLoaded: Boolean = false,
+  onAvailableWidthDpChanged: (Int) -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
   modifier: Modifier = Modifier,
 ) {
-  Box(
+  BoxWithConstraints(
     modifier =
       modifier
         .fillMaxSize()
         .background(MaterialTheme.colorScheme.background)
         .windowInsetsPadding(WindowInsets.safeDrawing)
   ) {
-    AndroidView(
-      factory = { webView },
-      modifier = Modifier.fillMaxSize().testTag("auction_quiz_webview"),
-    )
+    val availableWidthDp = maxWidth.value.toInt()
+    LaunchedEffect(availableWidthDp) {
+      if (availableWidthDp > 0) {
+        onAvailableWidthDpChanged(availableWidthDp)
+      }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+      if (topBannerAdView != null) {
+        BannerAdSlot(
+          adView = topBannerAdView,
+          dividerOnTop = false,
+          showDivider = topBannerLoaded,
+          containerTag = "admob_top_banner_container",
+          adTag = "admob_top_banner_view",
+        )
+      }
+      AndroidView(
+        factory = { webView },
+        modifier = Modifier.weight(1f).fillMaxWidth().testTag("auction_quiz_webview"),
+      )
+      if (bottomBannerAdView != null) {
+        BannerAdSlot(
+          adView = bottomBannerAdView,
+          dividerOnTop = true,
+          showDivider = bottomBannerLoaded,
+          containerTag = "admob_bottom_banner_container",
+          adTag = "admob_bottom_banner_view",
+        )
+      }
+    }
 
     if (popupWebView != null) {
       Column(
@@ -307,6 +343,39 @@ fun QuizWebViewScreen(
         }
       },
     )
+  }
+}
+
+@Composable
+private fun BannerAdSlot(
+  adView: AdView,
+  dividerOnTop: Boolean,
+  showDivider: Boolean,
+  containerTag: String,
+  adTag: String,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = if (showDivider) 1.dp else 0.dp,
+    modifier = Modifier.fillMaxWidth().testTag(containerTag),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      if (showDivider && dividerOnTop) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      }
+      key(adView) {
+        AndroidView(
+          factory = {
+            (adView.parent as? android.view.ViewGroup)?.removeView(adView)
+            adView
+          },
+          modifier = Modifier.fillMaxWidth().wrapContentHeight().testTag(adTag),
+        )
+      }
+      if (showDivider && !dividerOnTop) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      }
+    }
   }
 }
 

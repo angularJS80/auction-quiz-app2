@@ -67,6 +67,7 @@ import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.auctionquiz.app.ui.screens.JsDialogState
 import com.auctionquiz.app.ui.screens.QuizWebViewScreen
+import com.google.android.gms.ads.AdView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,6 +76,13 @@ import kotlinx.coroutines.withContext
 private data class PopupWindowEntry(
   val webView: WebView,
   val currentUrl: MutableState<String>,
+)
+
+private data class BannerSlotState(
+  val adView: AdView? = null,
+  val loaded: Boolean = false,
+  val placement: String = "default",
+  val requestId: Int = 0,
 )
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -260,6 +268,37 @@ fun AuctionQuizApp(
 
   val adMobManager = remember { AdMobManager() }
   var adMobBridgeRef by remember { mutableStateOf<AdMobBridge?>(null) }
+  var topBanner by remember { mutableStateOf(BannerSlotState()) }
+  var bottomBanner by remember { mutableStateOf(BannerSlotState()) }
+  var availableWidthDp by remember { mutableIntStateOf(360) }
+
+  val hideBannerPosition: (String, Boolean) -> Unit = { rawPosition, emitEvent ->
+    val position = AdMobBridge.normalizePosition(rawPosition)
+    val currentSlot = if (position == AdMobBridge.POSITION_BOTTOM) bottomBanner else topBanner
+    val hadBanner = currentSlot.adView != null || currentSlot.loaded
+    currentSlot.adView?.destroy()
+    val nextSlot = BannerSlotState(requestId = currentSlot.requestId + 1)
+    if (position == AdMobBridge.POSITION_BOTTOM) {
+      bottomBanner = nextSlot
+    } else {
+      topBanner = nextSlot
+    }
+    adMobBridgeRef?.updateBannerVisible(position, false)
+    if (emitEvent && hadBanner) {
+      adMobBridgeRef?.dispatchAdEvent("banner", currentSlot.placement, "hidden", null, position)
+    }
+  }
+
+  val hideBannersInternal: (String?, Boolean) -> Unit = { targetPosition, emitEvent ->
+    when (targetPosition) {
+      AdMobBridge.POSITION_TOP -> hideBannerPosition(AdMobBridge.POSITION_TOP, emitEvent)
+      AdMobBridge.POSITION_BOTTOM -> hideBannerPosition(AdMobBridge.POSITION_BOTTOM, emitEvent)
+      else -> {
+        hideBannerPosition(AdMobBridge.POSITION_TOP, emitEvent)
+        hideBannerPosition(AdMobBridge.POSITION_BOTTOM, emitEvent)
+      }
+    }
+  }
 
   val adMobBridge =
     remember(context, adMobManager) {
@@ -296,6 +335,101 @@ fun AuctionQuizApp(
               adMobManager.showRewarded(activity) { status, error ->
                 adMobBridgeRef?.dispatchAdEvent("rewarded", placement, status, error)
               }
+            }
+
+            override fun onShowBanner(position: String, placement: String) {
+              val normalizedPosition = AdMobBridge.normalizePosition(position)
+              val hostContext = context.findActivity() ?: context
+              val previousSlot =
+                if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) bottomBanner else topBanner
+              previousSlot.adView?.destroy()
+              val nextRequestId = previousSlot.requestId + 1
+              val pendingSlot =
+                BannerSlotState(
+                  adView = null,
+                  loaded = false,
+                  placement = placement,
+                  requestId = nextRequestId,
+                )
+              if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) {
+                bottomBanner = pendingSlot
+              } else {
+                topBanner = pendingSlot
+              }
+              adMobBridgeRef?.updateBannerVisible(normalizedPosition, false)
+
+              val created =
+                adMobManager.createBannerAdView(
+                  context = hostContext,
+                  adWidthDp = availableWidthDp,
+                ) { status, error ->
+                  val activeSlot =
+                    if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) bottomBanner else topBanner
+                  if (activeSlot.requestId != nextRequestId) return@createBannerAdView
+
+                  if (status == "failed_to_load") {
+                    activeSlot.adView?.destroy()
+                    val cleared = BannerSlotState(requestId = nextRequestId)
+                    if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) {
+                      bottomBanner = cleared
+                    } else {
+                      topBanner = cleared
+                    }
+                    adMobBridgeRef?.updateBannerVisible(normalizedPosition, false)
+                    adMobBridgeRef?.dispatchAdEvent(
+                      eventType = "banner",
+                      placement = placement,
+                      status = status,
+                      error = error,
+                      position = normalizedPosition,
+                    )
+                  } else {
+                    if (status == "loaded") {
+                      val loadedSlot = activeSlot.copy(loaded = true)
+                      if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) {
+                        bottomBanner = loadedSlot
+                      } else {
+                        topBanner = loadedSlot
+                      }
+                      adMobBridgeRef?.updateBannerVisible(normalizedPosition, true)
+                    }
+                    adMobBridgeRef?.dispatchAdEvent(
+                      eventType = "banner",
+                      placement = placement,
+                      status = status,
+                      error = error,
+                      position = normalizedPosition,
+                    )
+                    if (status == "loaded") {
+                      adMobBridgeRef?.dispatchAdEvent(
+                        eventType = "banner",
+                        placement = placement,
+                        status = "shown",
+                        error = null,
+                        position = normalizedPosition,
+                      )
+                    }
+                  }
+                }
+
+              val latestSlot =
+                if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) bottomBanner else topBanner
+              if (latestSlot.requestId != nextRequestId) {
+                created?.destroy()
+                return
+              }
+              if (created != null) {
+                val attached = latestSlot.copy(adView = created)
+                if (normalizedPosition == AdMobBridge.POSITION_BOTTOM) {
+                  bottomBanner = attached
+                } else {
+                  topBanner = attached
+                }
+              }
+            }
+
+            override fun onHideBanner(position: String?) {
+              hideBannersInternal(position, true)
             }
           },
         getWebView = { webViewRef },
@@ -627,6 +761,7 @@ fun AuctionQuizApp(
 
   DisposableEffect(Unit) {
     onDispose {
+      hideBannersInternal(null, false)
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
       popupWindows.toList().forEach { entry ->
@@ -808,6 +943,8 @@ fun AuctionQuizApp(
         Lifecycle.Event.ON_RESUME -> {
           webView.onResume()
           webView.invalidate()
+          topBanner.adView?.resume()
+          bottomBanner.adView?.resume()
           popupWindows.lastOrNull()?.webView?.let { popup ->
             popup.onResume()
             popup.invalidate()
@@ -826,6 +963,8 @@ fun AuctionQuizApp(
           }
         }
         Lifecycle.Event.ON_PAUSE -> {
+          topBanner.adView?.pause()
+          bottomBanner.adView?.pause()
           popupWindows.lastOrNull()?.webView?.onPause()
           webView.onPause()
         }
@@ -888,6 +1027,11 @@ fun AuctionQuizApp(
         }
       }
     },
+    topBannerAdView = topBanner.adView,
+    topBannerLoaded = topBanner.loaded,
+    bottomBannerAdView = bottomBanner.adView,
+    bottomBannerLoaded = bottomBanner.loaded,
+    onAvailableWidthDpChanged = { availableWidthDp = it },
     snackbarHostState = snackbarHostState,
     modifier = modifier.fillMaxSize(),
   )

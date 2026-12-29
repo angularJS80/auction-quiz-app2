@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import com.auctionquiz.app.BuildConfig
 import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
@@ -16,7 +19,7 @@ import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Manages Google Mobile Ads SDK initialization and full-screen ad loading/presentation.
+ * Manages Google Mobile Ads SDK initialization and ad loading/presentation.
  *
  * Ad unit IDs come from BuildConfig, which Secrets Gradle Plugin populates from `.env`
  * (or Google's official test IDs in `.env.example` when `.env` is absent).
@@ -33,6 +36,53 @@ class AdMobManager {
       } catch (e: Throwable) {
         android.util.Log.w("AdMobManager", "Failed to initialize Google Mobile Ads SDK", e)
       }
+    }
+  }
+
+  fun createBannerAdView(
+    context: Context,
+    adWidthDp: Int,
+    onEvent: (status: String, error: String?) -> Unit,
+  ): AdView? {
+    val adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID.trim()
+    if (adUnitId.isEmpty()) {
+      onEvent("failed_to_load", "Missing ADMOB_BANNER_AD_UNIT_ID.")
+      return null
+    }
+
+    initialize(context)
+    val resolvedWidth = adWidthDp.coerceAtLeast(320)
+    val adSize =
+      runCatching {
+        AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, resolvedWidth)
+      }.getOrDefault(AdSize.BANNER)
+
+    return AdView(context).apply {
+      setAdSize(adSize)
+      this.adUnitId = adUnitId
+      adListener =
+        object : AdListener() {
+          override fun onAdLoaded() {
+            onEvent("loaded", null)
+          }
+
+          override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+            onEvent("failed_to_load", loadAdError.message)
+          }
+
+          override fun onAdOpened() {
+            onEvent("opened", null)
+          }
+
+          override fun onAdClicked() {
+            onEvent("clicked", null)
+          }
+
+          override fun onAdClosed() {
+            onEvent("closed", null)
+          }
+        }
+      loadAd(AdRequest.Builder().build())
     }
   }
 
