@@ -119,23 +119,11 @@ object CrashReporter {
     context: Context,
     didCrash: Boolean,
     isPopup: Boolean,
-    isForeground: Boolean = false,
-    lastUrl: String? = null,
-    recoveryStrategy: String = "fallback_error_screen",
-    recoveryAttempt: Int = 0,
   ) {
     val webViewInfo = getWebViewPackageInfo()
-    val safeUri = sanitizeUri(lastUrl.orEmpty())
-    val memoryInfo = readMemorySnapshot(context)
     val error =
-      IllegalStateException(
-        "WebView renderer process gone (didCrash=$didCrash, isPopup=$isPopup, foreground=$isForeground)"
-      )
-    Log.e(
-      TAG,
-      "${error.message.orEmpty()} host=${safeUri.second} availMemMb=${memoryInfo.availMemMb} " +
-        "lowMem=${memoryInfo.lowMemory} strategy=$recoveryStrategy attempt=$recoveryAttempt",
-    )
+      IllegalStateException("WebView renderer process gone (didCrash=$didCrash, isPopup=$isPopup)")
+    Log.e(TAG, error.message.orEmpty())
 
     withCrashlytics(context) { crashlytics ->
       val keys =
@@ -143,14 +131,6 @@ object CrashReporter {
           .putString("event_source", "webview_renderer_gone")
           .putBoolean("did_crash", didCrash)
           .putBoolean("is_popup_webview", isPopup)
-          .putBoolean("is_foreground", isForeground)
-          .putString("last_url_scheme", safeUri.first)
-          .putString("last_url_host", safeUri.second)
-          .putLong("avail_mem_mb", memoryInfo.availMemMb)
-          .putBoolean("low_memory", memoryInfo.lowMemory)
-          .putInt("memory_class_mb", memoryInfo.memoryClassMb)
-          .putString("recovery_strategy", recoveryStrategy)
-          .putInt("recovery_attempt", recoveryAttempt)
           .putString("webview_package", webViewInfo.first)
           .putString("webview_version", webViewInfo.second)
           .putInt("android_sdk_int", Build.VERSION.SDK_INT)
@@ -158,38 +138,9 @@ object CrashReporter {
           .putInt("app_version_code", BuildConfig.VERSION_CODE)
           .build()
       crashlytics.setCustomKeys(keys)
-      crashlytics.log(
-        "webview_renderer_gone didCrash=$didCrash popup=$isPopup fg=$isForeground " +
-          "host=${safeUri.second} availMemMb=${memoryInfo.availMemMb} lowMem=${memoryInfo.lowMemory} " +
-          "strategy=$recoveryStrategy attempt=$recoveryAttempt"
-      )
+      crashlytics.log("webview_renderer_gone didCrash=$didCrash popup=$isPopup")
       crashlytics.recordException(error)
     }
-  }
-
-  private data class MemorySnapshot(
-    val availMemMb: Long,
-    val lowMemory: Boolean,
-    val memoryClassMb: Int,
-  )
-
-  private fun readMemorySnapshot(context: Context): MemorySnapshot {
-    return runCatching {
-      val am =
-        context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE)
-          as? android.app.ActivityManager
-      if (am == null) {
-        MemorySnapshot(availMemMb = -1L, lowMemory = false, memoryClassMb = -1)
-      } else {
-        val info = android.app.ActivityManager.MemoryInfo()
-        am.getMemoryInfo(info)
-        MemorySnapshot(
-          availMemMb = info.availMem / (1024L * 1024L),
-          lowMemory = info.lowMemory,
-          memoryClassMb = am.memoryClass,
-        )
-      }
-    }.getOrDefault(MemorySnapshot(availMemMb = -1L, lowMemory = false, memoryClassMb = -1))
   }
 
   fun recordSslError(
