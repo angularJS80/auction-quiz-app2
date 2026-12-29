@@ -47,8 +47,10 @@ object QuizNotificationHelper {
     }
   }
 
+  private const val TOPIC_CHANNEL_PREFIX = "auction_quiz_topic_"
+
   fun topicChannelId(fcmTopic: String): String {
-    return "auction_quiz_topic_${fcmTopic.trim()}"
+    return "$TOPIC_CHANNEL_PREFIX${fcmTopic.trim()}"
   }
 
   fun ensureNotificationChannel(context: Context) {
@@ -56,22 +58,11 @@ object QuizNotificationHelper {
       try {
         val manager =
           context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-          val channel =
-            NotificationChannel(
-                CHANNEL_ID,
-                context.getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_HIGH,
-              )
-              .apply {
-                description = context.getString(R.string.notification_channel_description)
-                enableVibration(true)
-              }
-          manager.createNotificationChannel(channel)
-        }
         val cachedTopics = FcmTopicStore(context).getCachedTopics()
         if (cachedTopics.isNotEmpty()) {
           registerTopicChannels(manager, cachedTopics)
+        } else if (manager.notificationChannels.any { it.id.startsWith(TOPIC_CHANNEL_PREFIX) }) {
+          runCatching { manager.deleteNotificationChannel(CHANNEL_ID) }
         }
       } catch (e: Throwable) {
         android.util.Log.w("QuizNotificationHelper", "NotificationChannel creation failed", e)
@@ -80,7 +71,6 @@ object QuizNotificationHelper {
   }
 
   fun syncTopicNotificationChannels(context: Context, topics: List<FcmTopicItem>) {
-    ensureNotificationChannel(context)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
         val manager =
@@ -92,36 +82,57 @@ object QuizNotificationHelper {
     }
   }
 
+  private fun createLegacyFallbackChannel(context: Context, manager: NotificationManager) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+      val channel =
+        NotificationChannel(
+            CHANNEL_ID,
+            context.getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_HIGH,
+          )
+          .apply {
+            description = context.getString(R.string.notification_channel_description)
+            enableVibration(true)
+          }
+      manager.createNotificationChannel(channel)
+    }
+  }
+
   private fun registerTopicChannels(manager: NotificationManager, topics: List<FcmTopicItem>) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-    val activeTopicSet = topics.filter { it.active && isValidFcmTopic(it.fcmTopic) }.map { topicChannelId(it.fcmTopic) }.toSet()
+    val activeTopics = topics.filter { it.active && isValidFcmTopic(it.fcmTopic) }
+    val activeTopicSet = activeTopics.map { topicChannelId(it.fcmTopic) }.toSet()
 
-    // Prune stale channels left over from older backend topic versions
+    // Prune stale topic channels left over from older backend topic versions
     manager.notificationChannels
-      .filter { it.id.startsWith("auction_quiz_topic_") && it.id !in activeTopicSet }
+      .filter { it.id.startsWith(TOPIC_CHANNEL_PREFIX) && it.id !in activeTopicSet }
       .forEach { staleChannel ->
         runCatching { manager.deleteNotificationChannel(staleChannel.id) }
       }
 
-    topics
-      .filter { it.active && isValidFcmTopic(it.fcmTopic) }
-      .forEach { topic ->
-        val channelId = topicChannelId(topic.fcmTopic)
-        val channelName = topic.label.ifBlank { topic.fcmTopic }
-        val channel =
-          NotificationChannel(
-              channelId,
-              channelName,
-              NotificationManager.IMPORTANCE_HIGH,
-            )
-            .apply {
-              if (topic.description.isNotBlank()) {
-                description = topic.description
-              }
-              enableVibration(true)
+    // Remove the legacy general channel once backend topic channels are active
+    if (activeTopics.isNotEmpty()) {
+      runCatching { manager.deleteNotificationChannel(CHANNEL_ID) }
+    }
+
+    activeTopics.forEach { topic ->
+      val channelId = topicChannelId(topic.fcmTopic)
+      val channelName = topic.label.ifBlank { topic.fcmTopic }
+      val channel =
+        NotificationChannel(
+            channelId,
+            channelName,
+            NotificationManager.IMPORTANCE_HIGH,
+          )
+          .apply {
+            if (topic.description.isNotBlank()) {
+              description = topic.description
             }
-        manager.createNotificationChannel(channel)
-      }
+            enableVibration(true)
+          }
+      manager.createNotificationChannel(channel)
+    }
   }
 
   fun resolveNotificationChannelId(
@@ -153,7 +164,21 @@ object QuizNotificationHelper {
         return candidateChannelId
       }
     }
-    return CHANNEL_ID
+
+    val cachedTopicChannel =
+      FcmTopicStore(context)
+        .getCachedTopics()
+        .asSequence()
+        .filter { it.active && isValidFcmTopic(it.fcmTopic) }
+        .map { topicChannelId(it.fcmTopic) }
+        .firstOrNull { manager.getNotificationChannel(it) != null }
+    if (cachedTopicChannel != null) {
+      return cachedTopicChannel
+    }
+
+    val existingTopicChannel =
+      manager.notificationChannels.firstOrNull { it.id.startsWith(TOPIC_CHANNEL_PREFIX) }?.id
+    return existingTopicChannel ?: CHANNEL_ID
   }
 
   @SuppressLint("MissingPermission")
@@ -171,6 +196,11 @@ object QuizNotificationHelper {
 
     ensureNotificationChannel(context)
     val channelId = resolveNotificationChannelId(context, remoteMessageFrom, data)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && channelId == CHANNEL_ID) {
+      (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.let {
+        createLegacyFallbackChannel(context, it)
+      }
+    }
 
     val safeUrl = resolveSafeQuizUrl(rawTargetUrl)
     val resolvedTitle =

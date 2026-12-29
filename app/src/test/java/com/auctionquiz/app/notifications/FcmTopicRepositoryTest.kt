@@ -213,11 +213,29 @@ class FcmTopicRepositoryTest {
         ),
       )
 
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    manager.createNotificationChannel(
+      android.app.NotificationChannel(
+        QuizNotificationHelper.CHANNEL_ID,
+        "365경매퀴즈 알림",
+        NotificationManager.IMPORTANCE_HIGH,
+      )
+    )
+    manager.createNotificationChannel(
+      android.app.NotificationChannel(
+        "auction_quiz_topic_old_removed",
+        "이전 토픽",
+        NotificationManager.IMPORTANCE_HIGH,
+      )
+    )
+
     store.saveCachedTopics(topics)
     assertEquals(2, store.getCachedTopics().size)
 
     QuizNotificationHelper.syncTopicNotificationChannels(context, topics)
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    assertNull(manager.getNotificationChannel(QuizNotificationHelper.CHANNEL_ID))
+    assertNull(manager.getNotificationChannel("auction_quiz_topic_old_removed"))
 
     val commentChannel = manager.getNotificationChannel("auction_quiz_topic_comment")
     assertNotNull(commentChannel)
@@ -241,7 +259,7 @@ class FcmTopicRepositoryTest {
       ),
     )
     assertEquals(
-      QuizNotificationHelper.CHANNEL_ID,
+      "auction_quiz_topic_comment",
       QuizNotificationHelper.resolveNotificationChannelId(context, null, emptyMap()),
     )
   }
