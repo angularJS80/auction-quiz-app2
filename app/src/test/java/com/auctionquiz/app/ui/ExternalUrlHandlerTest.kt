@@ -129,4 +129,105 @@ class ExternalUrlHandlerTest {
     )
     assertNull(launched)
   }
+
+  @Test
+  fun `kakao intent failure prefers external browser fallback and reports failure`() {
+    val kakaoIntentUrl =
+      "intent://oauth#Intent;scheme=kakaotalk;package=com.kakao.talk;" +
+        "S.browser_fallback_url=https%3A%2F%2Fkauth.kakao.com%2Foauth%2Flogin;end"
+    var openedBrowserUrl: String? = null
+    var webViewFallbackUrl: String? = null
+    var reportedFailure: ExternalLaunchFailure? = null
+
+    val handled =
+      ExternalUrlHandler.handleUrl(
+        context = context,
+        view = null,
+        rawUrl = kakaoIntentUrl,
+        isPopup = true,
+        intentLauncher = { throw ActivityNotFoundException("KakaoTalk missing") },
+        externalBrowserLauncher = { url ->
+          openedBrowserUrl = url
+          true
+        },
+        fallbackLoader = { webViewFallbackUrl = it },
+        onFailure = { reportedFailure = it },
+      )
+
+    assertTrue(handled)
+    assertEquals("https://kauth.kakao.com/oauth/login", openedBrowserUrl)
+    assertNull(webViewFallbackUrl)
+    assertNotNull(reportedFailure)
+    assertTrue(reportedFailure?.isKakaoTarget == true)
+    assertTrue(reportedFailure?.isPopup == true)
+    assertEquals(ExternalFallbackTarget.EXTERNAL_BROWSER, reportedFailure?.fallbackTarget)
+    assertEquals("activity_not_found", reportedFailure?.reason)
+  }
+
+  @Test
+  fun `kakao custom scheme failure falls back to play store web url and reports failure`() {
+    val attemptedIntents = mutableListOf<Intent>()
+    var openedBrowserUrl: String? = null
+    var reportedFailure: ExternalLaunchFailure? = null
+
+    val handled =
+      ExternalUrlHandler.handleUrl(
+        context = context,
+        view = null,
+        rawUrl = "kakaotalk://launch?token=secret",
+        intentLauncher = { intent ->
+          attemptedIntents.add(intent)
+          throw ActivityNotFoundException("No handler")
+        },
+        externalBrowserLauncher = { url ->
+          openedBrowserUrl = url
+          true
+        },
+        onFailure = { reportedFailure = it },
+      )
+
+    assertTrue(handled)
+    assertEquals(2, attemptedIntents.size)
+    assertEquals(
+      "https://play.google.com/store/apps/details?id=com.kakao.talk",
+      openedBrowserUrl,
+    )
+    assertNotNull(reportedFailure)
+    assertTrue(reportedFailure?.isKakaoTarget == true)
+    assertEquals(ExternalFallbackTarget.EXTERNAL_BROWSER, reportedFailure?.fallbackTarget)
+    assertEquals("scheme_activity_not_found", reportedFailure?.reason)
+  }
+
+  @Test
+  fun `malformed intent uri reports failure without crashing`() {
+    var reportedFailure: ExternalLaunchFailure? = null
+
+    val handled =
+      ExternalUrlHandler.handleUrl(
+        context = context,
+        view = null,
+        rawUrl = "intent://broken#Intent;package=com.kakao.talk;i.count=notanumber;end",
+        intentLauncher = { error("Should not launch") },
+        onFailure = { reportedFailure = it },
+      )
+
+    assertTrue(handled)
+    assertNotNull(reportedFailure)
+    assertEquals("malformed_intent_uri", reportedFailure?.reason)
+    assertEquals(ExternalFallbackTarget.NONE, reportedFailure?.fallbackTarget)
+    assertTrue(reportedFailure?.isKakaoTarget == true)
+  }
+
+  @Test
+  fun `openInExternalBrowser rejects unsafe schemes`() {
+    var launched = false
+    assertFalse(
+      ExternalUrlHandler.openInExternalBrowser(
+        context = context,
+        rawUrl = "javascript:alert(1)",
+        intentLauncher = { launched = true },
+      )
+    )
+    assertFalse(launched)
+  }
 }

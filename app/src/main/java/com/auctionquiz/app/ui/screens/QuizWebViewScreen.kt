@@ -7,6 +7,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,28 +23,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,7 +79,10 @@ fun QuizWebViewScreen(
   onConfirmNotificationPermission: () -> Unit,
   onDismissNotificationPermission: () -> Unit,
   popupWebView: WebView? = null,
+  popupUrl: String = "",
   onClosePopup: () -> Unit = {},
+  onOpenPopupInBrowser: () -> Unit = {},
+  snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
   modifier: Modifier = Modifier,
 ) {
   Box(
@@ -93,20 +105,54 @@ fun QuizWebViewScreen(
             .testTag("auth_popup_overlay"),
       ) {
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
-          ) {
-            IconButton(
-              onClick = onClosePopup,
-              modifier = Modifier.testTag("popup_close_button"),
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = stringResource(R.string.popup_close_content_description),
-              )
+              Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                SelectionContainer {
+                  Text(
+                    text = popupUrl.ifBlank { stringResource(R.string.popup_url_loading) },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier =
+                      Modifier.horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("popup_current_url"),
+                  )
+                }
+              }
+              Spacer(modifier = Modifier.width(4.dp))
+              IconButton(
+                onClick = onOpenPopupInBrowser,
+                enabled = popupUrl.startsWith("http://") || popupUrl.startsWith("https://"),
+                modifier = Modifier.testTag("popup_open_browser_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                  contentDescription = stringResource(R.string.popup_open_in_browser_content_description),
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+              IconButton(
+                onClick = onClosePopup,
+                modifier = Modifier.testTag("popup_close_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Close,
+                  contentDescription = stringResource(R.string.popup_close_content_description),
+                  modifier = Modifier.size(22.dp),
+                )
+              }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           }
         }
         key(popupWebView) {
@@ -199,6 +245,14 @@ fun QuizWebViewScreen(
         }
       }
     }
+
+    SnackbarHost(
+      hostState = snackbarHostState,
+      modifier =
+        Modifier.align(Alignment.BottomCenter)
+          .padding(horizontal = 16.dp, vertical = 12.dp)
+          .testTag("app_snackbar_host"),
+    )
   }
 
   jsDialogState?.let { dialog ->

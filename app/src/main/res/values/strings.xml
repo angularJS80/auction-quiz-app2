@@ -11,6 +11,14 @@
     <string name="loading_preparing_message">퀴즈 화면을 준비하고 있어요…</string>
     <string name="loading_logo_content_description">365경매퀴즈 로고</string>
     <string name="popup_close_content_description">창 닫기</string>
+    <string name="popup_open_in_browser_content_description">외부 브라우저로 열기</string>
+    <string name="popup_url_loading">주소 불러오는 중…</string>
+    <string name="kakao_launch_fallback_browser">카카오톡 앱을 실행할 수 없어 외부 브라우저로 전환합니다.</string>
+    <string name="kakao_launch_fallback_webview">카카오톡 앱을 실행할 수 없어 대체 화면으로 전환합니다.</string>
+    <string name="external_app_launch_fallback_browser">외부 앱을 실행하지 못해 브라우저로 전환합니다.</string>
+    <string name="external_app_launch_fallback_webview">외부 앱을 실행하지 못해 웹 화면으로 전환합니다.</string>
+    <string name="external_app_launch_failed">앱과 외부 브라우저를 실행하지 못했습니다. 잠시 후 다시 시도해 주세요.</string>
+    <string name="external_browser_open_failed">외부 브라우저를 열 수 없습니다.</string>
 
     <!-- Notification Permission Prompt -->
     <string name="notification_permission_title">학습문제 알림</string>

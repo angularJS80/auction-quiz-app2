@@ -24,14 +24,18 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -40,17 +44,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.auctionquiz.app.R
 import com.auctionquiz.app.ads.AdMobManager
 import com.auctionquiz.app.ads.findActivity
 import com.auctionquiz.app.bridge.AdEventListener
 import com.auctionquiz.app.bridge.AdMobBridge
 import com.auctionquiz.app.bridge.QuizWebBridge
 import com.auctionquiz.app.data.DeviceIdentityStore
+import com.auctionquiz.app.logging.CrashReporter
 import com.auctionquiz.app.network.NetworkMonitor
 import com.auctionquiz.app.network.NetworkStatus
 import com.auctionquiz.app.notifications.QuizNotificationHelper
 import com.auctionquiz.app.ui.screens.JsDialogState
 import com.auctionquiz.app.ui.screens.QuizWebViewScreen
+import kotlinx.coroutines.launch
+
+private data class PopupWindowEntry(
+  val webView: WebView,
+  val currentUrl: MutableState<String>,
+)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -73,7 +85,9 @@ fun AuctionQuizApp(
   var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
   var showNotificationPermissionPrompt by rememberSaveable { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
-  val popupWebViews = remember { mutableStateListOf<WebView>() }
+  val popupWindows = remember { mutableStateListOf<PopupWindowEntry>() }
+  val snackbarHostState = remember { SnackbarHostState() }
+  val coroutineScope = rememberCoroutineScope()
   var pageLoaded by remember { mutableStateOf(false) }
   var webReady by remember { mutableStateOf(false) }
   var lastDispatchedPushMessageId by remember { mutableStateOf<String?>(null) }
@@ -82,6 +96,60 @@ fun AuctionQuizApp(
   val identityStore = remember(context) { DeviceIdentityStore(context) }
 
   var bridgeRef by remember { mutableStateOf<QuizWebBridge?>(null) }
+
+  val showNotice: (String) -> Unit = remember(snackbarHostState, coroutineScope) {
+    { message ->
+      coroutineScope.launch {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+          message = message,
+          duration = SnackbarDuration.Long,
+        )
+      }
+    }
+  }
+
+  val handleExternalLaunchFailure: (ExternalLaunchFailure) -> Unit =
+    remember(context, showNotice) {
+      { failure ->
+        CrashReporter.recordExternalLaunchFailure(
+          context = context,
+          rawUrl = failure.rawUrl,
+          targetPackage = failure.targetPackage,
+          action = failure.action,
+          reason = failure.reason,
+          fallbackTarget = failure.fallbackTarget.name.lowercase(),
+          isPopup = failure.isPopup,
+          throwable = failure.throwable,
+        )
+        val messageRes =
+          when {
+            failure.fallbackTarget == ExternalFallbackTarget.NONE ->
+              R.string.external_app_launch_failed
+            failure.isKakaoTarget &&
+              failure.fallbackTarget == ExternalFallbackTarget.EXTERNAL_BROWSER ->
+              R.string.kakao_launch_fallback_browser
+            failure.isKakaoTarget -> R.string.kakao_launch_fallback_webview
+            failure.fallbackTarget == ExternalFallbackTarget.EXTERNAL_BROWSER ->
+              R.string.external_app_launch_fallback_browser
+            else -> R.string.external_app_launch_fallback_webview
+          }
+        showNotice(context.getString(messageRes))
+      }
+    }
+
+  val closePopupEntry: (WebView) -> Unit = remember {
+    { target ->
+      val index = popupWindows.indexOfFirst { it.webView === target }
+      if (index >= 0) {
+        popupWindows.removeAt(index)
+        target.stopLoading()
+        (target.parent as? android.view.ViewGroup)?.removeView(target)
+        target.removeAllViews()
+        target.post { target.destroy() }
+      }
+    }
+  }
 
   val permissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -351,10 +419,11 @@ fun AuctionQuizApp(
               handler: SslErrorHandler?,
               error: SslError?,
             ) {
-              val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
-              android.util.Log.w(
-                "AuctionQuizWebView",
-                "SSL error primaryError=${error?.primaryError} host=$host",
+              CrashReporter.recordSslError(
+                context = context,
+                rawUrl = error?.url,
+                primaryError = error?.primaryError ?: -1,
+                isPopup = false,
               )
               handler?.cancel()
             }
@@ -363,9 +432,10 @@ fun AuctionQuizApp(
               view: WebView?,
               detail: RenderProcessGoneDetail?,
             ): Boolean {
-              android.util.Log.e(
-                "AuctionQuizWebView",
-                "WebView renderer gone didCrash=${detail?.didCrash()}",
+              CrashReporter.recordWebViewRendererCrash(
+                context = context,
+                didCrash = detail?.didCrash() == true,
+                isPopup = false,
               )
               isLoading = false
               hasLoadError = true
@@ -381,7 +451,13 @@ fun AuctionQuizApp(
                 "AuctionQuizWebView",
                 "shouldOverrideUrlLoading: ${uri.scheme.orEmpty()}://${uri.host.orEmpty()}",
               )
-              return ExternalUrlHandler.handleUrl(context, view, uri.toString())
+              return ExternalUrlHandler.handleUrl(
+                context = context,
+                view = view,
+                rawUrl = uri.toString(),
+                isPopup = false,
+                onFailure = handleExternalLaunchFailure,
+              )
             }
           }
 
@@ -395,31 +471,22 @@ fun AuctionQuizApp(
             ): Boolean {
               val parent = view ?: return false
               val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-              val popupWebView =
-                createPopupWebView(
+              val entry =
+                createPopupWindowEntry(
                   context = parent.context,
-                  onClose = { target ->
-                    if (popupWebViews.remove(target)) {
-                      target.stopLoading()
-                      (target.parent as? android.view.ViewGroup)?.removeView(target)
-                      target.removeAllViews()
-                      target.post { target.destroy() }
-                    }
-                  },
-                  onOpenNestedPopup = { nested -> popupWebViews.add(nested) },
+                  onClose = closePopupEntry,
+                  onOpenNestedPopup = { nested -> popupWindows.add(nested) },
+                  onExternalLaunchFailure = handleExternalLaunchFailure,
                 )
-              popupWebViews.add(popupWebView)
-              transport.webView = popupWebView
+              popupWindows.add(entry)
+              transport.webView = entry.webView
               resultMsg.sendToTarget()
               return true
             }
 
             override fun onCloseWindow(window: WebView?) {
-              if (window != null && popupWebViews.remove(window)) {
-                window.stopLoading()
-                (window.parent as? android.view.ViewGroup)?.removeView(window)
-                window.removeAllViews()
-                window.post { window.destroy() }
+              if (window != null) {
+                closePopupEntry(window)
               }
             }
 
@@ -487,12 +554,12 @@ fun AuctionQuizApp(
     onDispose {
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
-      popupWebViews.toList().forEach { popup ->
-        popup.stopLoading()
-        popup.removeAllViews()
-        popup.destroy()
+      popupWindows.toList().forEach { entry ->
+        entry.webView.stopLoading()
+        entry.webView.removeAllViews()
+        entry.webView.destroy()
       }
-      popupWebViews.clear()
+      popupWindows.clear()
       webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME)
       webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME)
       webView.destroy()
@@ -550,15 +617,12 @@ fun AuctionQuizApp(
       val callback =
         object : OnBackPressedCallback(true) {
           override fun handleOnBackPressed() {
-            val topPopup = popupWebViews.lastOrNull()
+            val topPopup = popupWindows.lastOrNull()?.webView
             if (topPopup != null) {
               if (topPopup.canGoBack()) {
                 topPopup.goBack()
-              } else if (popupWebViews.remove(topPopup)) {
-                topPopup.stopLoading()
-                (topPopup.parent as? android.view.ViewGroup)?.removeView(topPopup)
-                topPopup.removeAllViews()
-                topPopup.post { topPopup.destroy() }
+              } else {
+                closePopupEntry(topPopup)
               }
               return
             }
@@ -623,7 +687,7 @@ fun AuctionQuizApp(
         Lifecycle.Event.ON_RESUME -> {
           webView.onResume()
           webView.invalidate()
-          popupWebViews.lastOrNull()?.let { popup ->
+          popupWindows.lastOrNull()?.webView?.let { popup ->
             popup.onResume()
             popup.invalidate()
           }
@@ -642,7 +706,7 @@ fun AuctionQuizApp(
           }
         }
         Lifecycle.Event.ON_PAUSE -> {
-          popupWebViews.lastOrNull()?.onPause()
+          popupWindows.lastOrNull()?.webView?.onPause()
           webView.onPause()
         }
         else -> Unit
@@ -681,126 +745,182 @@ fun AuctionQuizApp(
       showNotificationPermissionPrompt = false
       webViewRef?.let { bridgeRef?.dispatchPermissionChanged(it, false) }
     },
-    popupWebView = popupWebViews.lastOrNull(),
+    popupWebView = popupWindows.lastOrNull()?.webView,
+    popupUrl = popupWindows.lastOrNull()?.currentUrl?.value.orEmpty(),
     onClosePopup = {
-      popupWebViews.lastOrNull()?.let { popup ->
-        if (popupWebViews.remove(popup)) {
-          popup.stopLoading()
-          (popup.parent as? android.view.ViewGroup)?.removeView(popup)
-          popup.removeAllViews()
-          popup.post { popup.destroy() }
+      popupWindows.lastOrNull()?.webView?.let(closePopupEntry)
+    },
+    onOpenPopupInBrowser = {
+      val currentUrl = popupWindows.lastOrNull()?.currentUrl?.value.orEmpty()
+      if (currentUrl.isNotBlank()) {
+        val opened = ExternalUrlHandler.openInExternalBrowser(context, currentUrl)
+        if (!opened) {
+          CrashReporter.recordExternalLaunchFailure(
+            context = context,
+            rawUrl = currentUrl,
+            targetPackage = null,
+            action = Intent.ACTION_VIEW,
+            reason = "manual_external_browser_failed",
+            fallbackTarget = ExternalFallbackTarget.NONE.name.lowercase(),
+            isPopup = true,
+          )
+          showNotice(context.getString(R.string.external_browser_open_failed))
         }
       }
     },
+    snackbarHostState = snackbarHostState,
     modifier = modifier.fillMaxSize(),
   )
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun createPopupWebView(
+private fun createPopupWindowEntry(
   context: android.content.Context,
   onClose: (WebView) -> Unit,
-  onOpenNestedPopup: (WebView) -> Unit,
-): WebView {
-  return WebView(context).apply {
-    settings.apply {
-      javaScriptEnabled = true
-      domStorageEnabled = true
-      databaseEnabled = true
-      javaScriptCanOpenWindowsAutomatically = true
-      setSupportMultipleWindows(true)
-      useWideViewPort = true
-      loadWithOverviewMode = true
-      cacheMode = WebSettings.LOAD_DEFAULT
-      mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-    }
-    CookieManager.getInstance().setAcceptCookie(true)
-    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+  onOpenNestedPopup: (PopupWindowEntry) -> Unit,
+  onExternalLaunchFailure: (ExternalLaunchFailure) -> Unit,
+): PopupWindowEntry {
+  val currentUrlState = mutableStateOf("")
+  val popupWebView =
+    WebView(context).apply {
+      settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        javaScriptCanOpenWindowsAutomatically = true
+        setSupportMultipleWindows(true)
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        cacheMode = WebSettings.LOAD_DEFAULT
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+      }
+      CookieManager.getInstance().setAcceptCookie(true)
+      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-    webViewClient =
-      object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(
-          view: WebView?,
-          request: WebResourceRequest?,
-        ): Boolean {
-          val uri = request?.url ?: return false
-          android.util.Log.d(
-            "AuctionQuizWebView",
-            "popup shouldOverrideUrlLoading: ${uri.scheme.orEmpty()}://${uri.host.orEmpty()}",
-          )
-          return ExternalUrlHandler.handleUrl(context, view, uri.toString())
-        }
-
-        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-          val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
-          android.util.Log.d(
-            "AuctionQuizWebView",
-            "popup onPageStarted: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
-          )
-        }
-
-        override fun onReceivedError(
-          view: WebView?,
-          request: WebResourceRequest?,
-          error: WebResourceError?,
-        ) {
-          if (request?.isForMainFrame == true && error?.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
-            android.util.Log.w(
+      webViewClient =
+        object : WebViewClient() {
+          override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest?,
+          ): Boolean {
+            val uri = request?.url ?: return false
+            android.util.Log.d(
               "AuctionQuizWebView",
-              "popup ignored unsupported scheme error on ${request.url?.scheme.orEmpty()}:",
+              "popup shouldOverrideUrlLoading: ${uri.scheme.orEmpty()}://${uri.host.orEmpty()}",
+            )
+            val handled =
+              ExternalUrlHandler.handleUrl(
+                context = context,
+                view = view,
+                rawUrl = uri.toString(),
+                isPopup = true,
+                onFailure = onExternalLaunchFailure,
+              )
+            if (!handled) {
+              currentUrlState.value = uri.toString()
+            }
+            return handled
+          }
+
+          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            if (!url.isNullOrBlank()) {
+              currentUrlState.value = url
+            }
+            val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            android.util.Log.d(
+              "AuctionQuizWebView",
+              "popup onPageStarted: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
             )
           }
-        }
 
-        override fun onReceivedSslError(
-          view: WebView?,
-          handler: SslErrorHandler?,
-          error: SslError?,
-        ) {
-          val host = error?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
-          android.util.Log.w(
-            "AuctionQuizWebView",
-            "popup SSL error primaryError=${error?.primaryError} host=$host",
-          )
-          handler?.cancel()
-        }
-
-        override fun onRenderProcessGone(
-          view: WebView?,
-          detail: RenderProcessGoneDetail?,
-        ): Boolean {
-          android.util.Log.e(
-            "AuctionQuizWebView",
-            "popup WebView renderer gone didCrash=${detail?.didCrash()}",
-          )
-          if (view != null) {
-            onClose(view)
+          override fun onPageFinished(view: WebView?, url: String?) {
+            if (!url.isNullOrBlank()) {
+              currentUrlState.value = url
+            }
+            val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            android.util.Log.d(
+              "AuctionQuizWebView",
+              "popup onPageFinished: ${parsed?.scheme.orEmpty()}://${parsed?.host.orEmpty()}",
+            )
           }
-          return true
-        }
-      }
 
-    webChromeClient =
-      object : WebChromeClient() {
-        override fun onCreateWindow(
-          view: WebView?,
-          isDialog: Boolean,
-          isUserGesture: Boolean,
-          resultMsg: android.os.Message?,
-        ): Boolean {
-          val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-          val nested = createPopupWebView(context, onClose, onOpenNestedPopup)
-          onOpenNestedPopup(nested)
-          transport.webView = nested
-          resultMsg.sendToTarget()
-          return true
-        }
+          override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+            if (!url.isNullOrBlank()) {
+              currentUrlState.value = url
+            }
+          }
 
-        override fun onCloseWindow(window: WebView?) {
-          if (window != null) {
-            onClose(window)
+          override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: WebResourceError?,
+          ) {
+            if (request?.isForMainFrame == true && error?.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
+              android.util.Log.w(
+                "AuctionQuizWebView",
+                "popup ignored unsupported scheme error on ${request.url?.scheme.orEmpty()}:",
+              )
+            }
+          }
+
+          override fun onReceivedSslError(
+            view: WebView?,
+            handler: SslErrorHandler?,
+            error: SslError?,
+          ) {
+            CrashReporter.recordSslError(
+              context = context,
+              rawUrl = error?.url,
+              primaryError = error?.primaryError ?: -1,
+              isPopup = true,
+            )
+            handler?.cancel()
+          }
+
+          override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?,
+          ): Boolean {
+            CrashReporter.recordWebViewRendererCrash(
+              context = context,
+              didCrash = detail?.didCrash() == true,
+              isPopup = true,
+            )
+            if (view != null) {
+              onClose(view)
+            }
+            return true
           }
         }
-      }
-  }
+
+      webChromeClient =
+        object : WebChromeClient() {
+          override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: android.os.Message?,
+          ): Boolean {
+            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+            val nested =
+              createPopupWindowEntry(
+                context = context,
+                onClose = onClose,
+                onOpenNestedPopup = onOpenNestedPopup,
+                onExternalLaunchFailure = onExternalLaunchFailure,
+              )
+            onOpenNestedPopup(nested)
+            transport.webView = nested.webView
+            resultMsg.sendToTarget()
+            return true
+          }
+
+          override fun onCloseWindow(window: WebView?) {
+            if (window != null) {
+              onClose(window)
+            }
+          }
+        }
+    }
+  return PopupWindowEntry(webView = popupWebView, currentUrl = currentUrlState)
 }

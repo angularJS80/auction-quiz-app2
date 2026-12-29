@@ -9,16 +9,37 @@ import android.util.Log
 import android.webkit.WebView
 import java.net.URISyntaxException
 
+enum class ExternalFallbackTarget {
+  EXTERNAL_BROWSER,
+  WEBVIEW_FALLBACK,
+  PLAY_STORE,
+  NONE,
+}
+
+data class ExternalLaunchFailure(
+  val rawUrl: String,
+  val targetPackage: String?,
+  val action: String?,
+  val reason: String,
+  val fallbackTarget: ExternalFallbackTarget,
+  val isKakaoTarget: Boolean,
+  val isPopup: Boolean,
+  val throwable: Throwable? = null,
+)
+
 /**
  * Handles external app links, `intent://` URIs (including KakaoTalk Easy Login),
- * and `S.browser_fallback_url` safely inside Android WebView.
+ * and `S.browser_fallback_url` safely inside Android WebView with exception handling
+ * and external browser fallback.
  */
 object ExternalUrlHandler {
 
   private const val TAG = "ExternalUrlHandler"
   private const val EXTRA_BROWSER_FALLBACK_URL = "browser_fallback_url"
   private const val INTENT_SCHEME_PREFIX = "intent:"
+  const val KAKAO_TALK_PACKAGE = "com.kakao.talk"
 
+  private val KAKAO_SCHEMES = setOf("kakaotalk", "kakaokompassauth", "kakaolink")
   private val BLOCKED_SCHEMES =
     setOf("javascript", "data", "blob", "file", "content", "about", "chrome")
 
@@ -38,8 +59,13 @@ object ExternalUrlHandler {
     context: Context,
     view: WebView?,
     rawUrl: String,
+    isPopup: Boolean = false,
     intentLauncher: (Intent) -> Unit = { intent -> context.startActivity(intent) },
+    externalBrowserLauncher: (String) -> Boolean = { url ->
+      openInExternalBrowser(context, url, intentLauncher)
+    },
     fallbackLoader: (String) -> Unit = { fallback -> view?.loadUrl(fallback) },
+    onFailure: ((ExternalLaunchFailure) -> Unit)? = null,
   ): Boolean {
     val url = rawUrl.trim()
     if (url.isEmpty()) return false
@@ -57,24 +83,110 @@ object ExternalUrlHandler {
     }
 
     if (url.startsWith(INTENT_SCHEME_PREFIX, ignoreCase = true)) {
-      return handleIntentUri(context, url, intentLauncher, fallbackLoader)
+      return handleIntentUri(
+        context = context,
+        url = url,
+        isPopup = isPopup,
+        intentLauncher = intentLauncher,
+        externalBrowserLauncher = externalBrowserLauncher,
+        fallbackLoader = fallbackLoader,
+        onFailure = onFailure,
+      )
     }
 
     Log.d(TAG, "Launching external scheme: ${safeUriSummary(uri)}")
-    return launchExternalViewUri(context, uri, intentLauncher)
+    return handleCustomSchemeUri(
+      context = context,
+      rawUrl = url,
+      uri = uri,
+      scheme = scheme,
+      isPopup = isPopup,
+      intentLauncher = intentLauncher,
+      externalBrowserLauncher = externalBrowserLauncher,
+      onFailure = onFailure,
+    )
+  }
+
+  /**
+   * Attempts to open a safe `http`/`https` URL in an external browser app, preventing self-loops.
+   * Returns `true` if launched successfully, `false` otherwise.
+   */
+  fun openInExternalBrowser(
+    context: Context,
+    rawUrl: String,
+    intentLauncher: (Intent) -> Unit = { intent -> context.startActivity(intent) },
+  ): Boolean {
+    if (!isSafeHttpUrl(rawUrl)) return false
+    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+    val intent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (context !is Activity) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+    return try {
+      val resolved = runCatching { intent.resolveActivity(context.packageManager) }.getOrNull()
+      if (resolved != null && resolved.packageName == context.packageName) {
+        Log.w(TAG, "Skipped external browser launch targeting self package")
+        return false
+      }
+      intentLauncher(intent)
+      Log.d(TAG, "Opened URL in external browser: ${safeUriSummary(uri)}")
+      true
+    } catch (e: ActivityNotFoundException) {
+      Log.w(TAG, "No external browser found for: ${safeUriSummary(uri)}")
+      false
+    } catch (e: SecurityException) {
+      Log.w(TAG, "SecurityException opening external browser: ${safeUriSummary(uri)}")
+      false
+    } catch (e: RuntimeException) {
+      Log.w(TAG, "RuntimeException opening external browser: ${safeUriSummary(uri)}")
+      false
+    }
   }
 
   private fun handleIntentUri(
     context: Context,
     url: String,
+    isPopup: Boolean,
     intentLauncher: (Intent) -> Unit,
+    externalBrowserLauncher: (String) -> Boolean,
     fallbackLoader: (String) -> Unit,
+    onFailure: ((ExternalLaunchFailure) -> Unit)?,
   ): Boolean {
     val parsedIntent =
       try {
         Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-      } catch (_: URISyntaxException) {
+      } catch (e: URISyntaxException) {
         Log.w(TAG, "Malformed intent URI")
+        onFailure?.invoke(
+          ExternalLaunchFailure(
+            rawUrl = url,
+            targetPackage = null,
+            action = null,
+            reason = "malformed_intent_uri",
+            fallbackTarget = ExternalFallbackTarget.NONE,
+            isKakaoTarget = url.contains("kakao", ignoreCase = true),
+            isPopup = isPopup,
+            throwable = e,
+          )
+        )
+        return true
+      } catch (e: RuntimeException) {
+        Log.w(TAG, "RuntimeException parsing intent URI")
+        onFailure?.invoke(
+          ExternalLaunchFailure(
+            rawUrl = url,
+            targetPackage = null,
+            action = null,
+            reason = "malformed_intent_uri",
+            fallbackTarget = ExternalFallbackTarget.NONE,
+            isKakaoTarget = url.contains("kakao", ignoreCase = true),
+            isPopup = isPopup,
+            throwable = e,
+          )
+        )
         return true
       }
 
@@ -89,6 +201,9 @@ object ExternalUrlHandler {
 
     val targetPackage = parsedIntent.`package`
     val targetAction = parsedIntent.action
+    val dataScheme = parsedIntent.data?.scheme?.lowercase()
+    val isKakao = targetPackage == KAKAO_TALK_PACKAGE || dataScheme in KAKAO_SCHEMES
+
     Log.d(
       TAG,
       "Parsed intent: action=$targetAction, package=$targetPackage, data=${safeUriSummary(parsedIntent.data)}",
@@ -98,37 +213,82 @@ object ExternalUrlHandler {
       return true
     }
 
-    try {
-      intentLauncher(parsedIntent)
-      Log.d(TAG, "Launched intent successfully: package=$targetPackage")
-      return true
-    } catch (_: ActivityNotFoundException) {
-      Log.d(TAG, "No activity resolved for intent: package=$targetPackage, trying fallback")
-    } catch (_: SecurityException) {
-      Log.w(TAG, "SecurityException launching intent: package=$targetPackage, trying fallback")
-    }
+    val launchError: Throwable? =
+      try {
+        intentLauncher(parsedIntent)
+        Log.d(TAG, "Launched intent successfully: package=$targetPackage")
+        return true
+      } catch (e: ActivityNotFoundException) {
+        Log.w(TAG, "No activity resolved for intent: package=$targetPackage, trying fallback")
+        e
+      } catch (e: SecurityException) {
+        Log.w(TAG, "SecurityException launching intent: package=$targetPackage, trying fallback")
+        e
+      } catch (e: IllegalArgumentException) {
+        Log.w(TAG, "IllegalArgumentException launching intent: package=$targetPackage")
+        e
+      } catch (e: RuntimeException) {
+        Log.w(TAG, "RuntimeException launching intent: package=$targetPackage")
+        e
+      }
 
     val fallbackUrl = parsedIntent.getStringExtra(EXTRA_BROWSER_FALLBACK_URL)?.trim()
-    if (isSafeHttpUrl(fallbackUrl)) {
-      Log.d(TAG, "Loading browser_fallback_url: ${safeUriSummary(runCatching { Uri.parse(fallbackUrl) }.getOrNull())}")
-      fallbackLoader(fallbackUrl!!)
-      return true
-    }
+    val effectivePackage =
+      targetPackage?.takeIf { VALID_PACKAGE_REGEX.matches(it) }
+        ?: if (isKakao) KAKAO_TALK_PACKAGE else null
 
-    if (!targetPackage.isNullOrBlank() && VALID_PACKAGE_REGEX.matches(targetPackage)) {
-      val marketUri = Uri.parse("market://details?id=${Uri.encode(targetPackage)}")
-      Log.d(TAG, "Opening Play Store fallback for package=$targetPackage")
-      launchExternalViewUri(context, marketUri, intentLauncher)
-    }
+    val fallbackTarget =
+      if (isSafeHttpUrl(fallbackUrl)) {
+        if (externalBrowserLauncher(fallbackUrl!!)) {
+          ExternalFallbackTarget.EXTERNAL_BROWSER
+        } else {
+          Log.d(
+            TAG,
+            "Loading browser_fallback_url in WebView: ${safeUriSummary(runCatching { Uri.parse(fallbackUrl) }.getOrNull())}",
+          )
+          fallbackLoader(fallbackUrl)
+          ExternalFallbackTarget.WEBVIEW_FALLBACK
+        }
+      } else if (effectivePackage != null) {
+        launchStoreFallback(context, effectivePackage, intentLauncher, externalBrowserLauncher)
+      } else {
+        ExternalFallbackTarget.NONE
+      }
 
+    val reason =
+      when (launchError) {
+        is ActivityNotFoundException -> "activity_not_found"
+        is SecurityException -> "security_exception"
+        is IllegalArgumentException -> "illegal_argument"
+        else -> "intent_launch_runtime_error"
+      }
+
+    onFailure?.invoke(
+      ExternalLaunchFailure(
+        rawUrl = url,
+        targetPackage = effectivePackage ?: targetPackage,
+        action = targetAction,
+        reason = reason,
+        fallbackTarget = fallbackTarget,
+        isKakaoTarget = isKakao,
+        isPopup = isPopup,
+        throwable = launchError,
+      )
+    )
     return true
   }
 
-  private fun launchExternalViewUri(
+  private fun handleCustomSchemeUri(
     context: Context,
+    rawUrl: String,
     uri: Uri,
+    scheme: String,
+    isPopup: Boolean,
     intentLauncher: (Intent) -> Unit,
+    externalBrowserLauncher: (String) -> Boolean,
+    onFailure: ((ExternalLaunchFailure) -> Unit)?,
   ): Boolean {
+    val isKakao = scheme in KAKAO_SCHEMES
     val intent =
       Intent(Intent.ACTION_VIEW, uri).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
@@ -136,15 +296,84 @@ object ExternalUrlHandler {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
       }
-    return try {
-      intentLauncher(intent)
-      true
-    } catch (_: ActivityNotFoundException) {
-      Log.d(TAG, "No activity found for external URI: ${safeUriSummary(uri)}")
-      true
-    } catch (_: SecurityException) {
-      Log.w(TAG, "SecurityException for external URI: ${safeUriSummary(uri)}")
-      true
+
+    val launchError: Throwable? =
+      try {
+        intentLauncher(intent)
+        return true
+      } catch (e: ActivityNotFoundException) {
+        Log.w(TAG, "No activity found for external URI: ${safeUriSummary(uri)}")
+        e
+      } catch (e: SecurityException) {
+        Log.w(TAG, "SecurityException for external URI: ${safeUriSummary(uri)}")
+        e
+      } catch (e: IllegalArgumentException) {
+        Log.w(TAG, "IllegalArgumentException for external URI: ${safeUriSummary(uri)}")
+        e
+      } catch (e: RuntimeException) {
+        Log.w(TAG, "RuntimeException for external URI: ${safeUriSummary(uri)}")
+        e
+      }
+
+    val fallbackTarget =
+      if (isKakao) {
+        launchStoreFallback(context, KAKAO_TALK_PACKAGE, intentLauncher, externalBrowserLauncher)
+      } else {
+        ExternalFallbackTarget.NONE
+      }
+
+    val reason =
+      when (launchError) {
+        is ActivityNotFoundException -> "scheme_activity_not_found"
+        is SecurityException -> "scheme_security_exception"
+        is IllegalArgumentException -> "scheme_illegal_argument"
+        else -> "scheme_launch_runtime_error"
+      }
+
+    onFailure?.invoke(
+      ExternalLaunchFailure(
+        rawUrl = rawUrl,
+        targetPackage = if (isKakao) KAKAO_TALK_PACKAGE else null,
+        action = Intent.ACTION_VIEW,
+        reason = reason,
+        fallbackTarget = fallbackTarget,
+        isKakaoTarget = isKakao,
+        isPopup = isPopup,
+        throwable = launchError,
+      )
+    )
+    return true
+  }
+
+  private fun launchStoreFallback(
+    context: Context,
+    packageName: String,
+    intentLauncher: (Intent) -> Unit,
+    externalBrowserLauncher: (String) -> Boolean,
+  ): ExternalFallbackTarget {
+    val marketUri = Uri.parse("market://details?id=${Uri.encode(packageName)}")
+    val marketIntent =
+      Intent(Intent.ACTION_VIEW, marketUri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (context !is Activity) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+    val openedMarket =
+      try {
+        intentLauncher(marketIntent)
+        Log.d(TAG, "Opening Play Store fallback for package=$packageName")
+        true
+      } catch (_: RuntimeException) {
+        false
+      }
+    if (openedMarket) return ExternalFallbackTarget.PLAY_STORE
+
+    val webStoreUrl = "https://play.google.com/store/apps/details?id=${Uri.encode(packageName)}"
+    return if (externalBrowserLauncher(webStoreUrl)) {
+      ExternalFallbackTarget.EXTERNAL_BROWSER
+    } else {
+      ExternalFallbackTarget.NONE
     }
   }
 
