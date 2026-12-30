@@ -447,9 +447,16 @@ val rewardedAdUnitId = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID
 `https://auction-quiz.unbone80.workers.dev`에서 열린 페이지에서만 동작합니다.
 
 ```js
-// 광고 요청
+// 전면 / 보상형 광고 요청
 window.AuctionQuizAds?.showInterstitial('quiz_finish');
 window.AuctionQuizAds?.showRewarded('hint_unlock');
+
+// 상단 / 하단 배너 광고 요청 및 제어
+window.AuctionQuizAds?.showBanner('top', 'quiz_top');
+window.AuctionQuizAds?.showBanner('bottom', 'quiz_bottom');
+window.AuctionQuizAds?.hideBanner('top');
+window.AuctionQuizAds?.hideBanner(); // 전체 숨기기
+const hasBanner = window.AuctionQuizAds?.isBannerVisible('top');
 
 // 결과 이벤트 수신 (개별 이벤트 또는 통합 이벤트 중 선택)
 window.addEventListener('auction-quiz-interstitial', (e) => {
@@ -458,9 +465,189 @@ window.addEventListener('auction-quiz-interstitial', (e) => {
 window.addEventListener('auction-quiz-rewarded', (e) => {
   console.log(e.detail); // { type, placement, status, error }
 });
-window.addEventListener('auction-quiz-ad-event', (e) => {
-  console.log(e.detail); // { type, placement, status, error }
+window.addEventListener('auction-quiz-banner', (e) => {
+  console.log(e.detail); // { type, position: 'top' | 'bottom', placement, status, error }
 });
+window.addEventListener('auction-quiz-ad-event', (e) => {
+  console.log(e.detail); // { type, position, placement, status, error }
+});
+```
+
+---
+
+## Google Play 인앱결제 연동 (`window.AuctionQuizBilling`)
+
+Android 앱은 **Google Play Billing Library (7.1.1)**를 탑재하고 있으며, WebView 내부의 웹앱은 `window.AuctionQuizBilling` JavaScript 브리지 및 브라우저 이벤트를 통해 인앱 상품 및 구독을 조회하고 결제를 요청할 수 있습니다.
+
+> 이 브리지는 보안 검증을 통과한 `https://auction-quiz.unbone80.workers.dev` 도메인에서만 동작합니다.
+
+### 1. 환경변수 및 시크릿 설정 (`.env` / GitHub Secrets)
+
+결제에 사용되는 상품 목록 ID 및 공개키는 코드에 하드코딩하지 않고 환경변수로 분리되어 있습니다.
+
+```dotenv
+# .env 또는 GitHub Secrets
+# 1회성 인앱 상품 ID 목록 (쉼표 구분 또는 JSON 배열)
+PLAY_BILLING_INAPP_PRODUCT_IDS=quiz_coins_100,quiz_hint_10,quiz_remove_ads
+
+# 정기 구독 상품 ID 목록 (쉼표 구분 또는 JSON 배열)
+PLAY_BILLING_SUBS_PRODUCT_IDS=quiz_pass_monthly,quiz_pass_yearly
+
+# Google Play 라이선스 RSA 공개키 (Play Console -> 수익 창출 설정 -> 라이선스)
+# 선택 사항: 입력 시 클라이언트에서 결제 서명을 1차 검증하며, 비워둘 경우 서버(Worker)에서 검증합니다.
+PLAY_BILLING_PUBLIC_KEY=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...
+```
+
+---
+
+### 2. TypeScript 타입 정의
+
+```ts
+// 상품 정보
+export type AuctionQuizBillingProduct = {
+  productId: string;
+  title: string;
+  description: string;
+  productType: 'inapp' | 'subs';
+  formattedPrice: string;       // 예: "₩1,200", "$0.99" (사용자 현지 통화 자동 서식)
+  priceAmountMicros: number;    // 예: 1200000000
+  priceCurrencyCode: string;    // 예: "KRW", "USD"
+  offerToken: string | null;    // 구독 상품의 경우 오퍼 토큰 포함
+  originalJson: string | null;
+};
+
+// 결제 결과 정보
+export type AuctionQuizBillingPurchase = {
+  orderId: string | null;       // Google 주문 번호 (예: "GPA.1234-5678-9012-34567")
+  productId: string;
+  purchaseToken: string;        // 서버 검증 및 소비(Consume)/승인(Acknowledge) 필수 토큰
+  purchaseTime: number;
+  purchaseState: 'purchased' | 'pending' | 'unspecified';
+  isAcknowledged: boolean;
+  isAutoRenewing: boolean;
+  signature: string | null;     // Google Play 서명값
+  originalJson: string | null;  // 검증용 원본 JSON 문자열
+  signatureVerified: boolean;   // 공개키가 설정된 경우 로컬 RSA 서명 일치 여부
+};
+```
+
+---
+
+### 3. 브리지 JavaScript 메서드 (`window.AuctionQuizBilling`)
+
+| 메서드 | 매개변수 | 설명 |
+| --- | --- | --- |
+| `isBillingReady()` | - | Google Play 결제 서비스 연결 완료 여부 동기 반환 (`boolean`) |
+| `getConfiguredProductIds()` | - | 환경변수에 등록된 상품 ID 목록 반환 (`{ inapp: string[], subs: string[], hasPublicKey: boolean }`) |
+| `getCachedProducts()` | - | 현재 캐시된 상품 상세 목록 반환 (`AuctionQuizBillingProduct[]`) |
+| `queryProductDetails(productIdsJson?, type?)` | 선택 (JSON 배열 문자열, `'inapp' \| 'subs'`) | 상품 정보 조회 요청. 인자 생략 시 환경변수에 등록된 상품 전체 자동 조회 |
+| `purchase(productId, offerToken?, obfuscatedAccountId?)` | `productId` (필수), `offerToken` (구독 시 필수), `accountId` (선택, 사용자 식별자) | Google Play 결제 바텀시트 호출 |
+| `consumePurchase(purchaseToken)` | `purchaseToken` (필수) | 소모성 아이템(코인, 힌트 등) 소비 처리 (재구매 가능 상태로 전환) |
+| `acknowledgePurchase(purchaseToken)` | `purchaseToken` (필수) | 비소모성/구독 아이템 구매 승인 처리 |
+| `queryPurchases()` | - | 현재 유효한 구매 내역 조회 (복원 또는 미소비 확인용) |
+
+---
+
+### 4. 수신 브라우저 이벤트 (`window.addEventListener`)
+
+1. **`auction-quiz-billing-ready`**: Google Play 연결 상태 변경 시 발생
+   - `e.detail`: `{ isReady: boolean }`
+2. **`auction-quiz-billing-products`**: 상품 목록 조회 완료 시 발생
+   - `e.detail`: `{ success: boolean, products: AuctionQuizBillingProduct[], error: string | null }`
+3. **`auction-quiz-billing-purchase`**: 결제 창 종료 및 구매 결과 전달 시 발생
+   - `e.detail`: `{ status: 'purchased' | 'pending' | 'canceled' | 'failed', purchase: AuctionQuizBillingPurchase | null, error: string | null }`
+4. **`auction-quiz-billing-consume`**: 소모성 아이템 소비 완료/실패 시 발생
+   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
+5. **`auction-quiz-billing-acknowledge`**: 승인 완료/실패 시 발생
+   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
+6. **`auction-quiz-billing-purchases`**: 구매 내역 조회 완료 시 발생
+   - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null }`
+7. **`auction-quiz-billing-event`**: 모든 결제 이벤트를 하나로 수신하는 통합 이벤트
+   - `e.detail`: `{ action: 'ready' | 'products' | 'purchase' | 'consume' | 'acknowledge' | 'purchases', payload: any }`
+
+---
+
+### 5. 프론트엔드 React Hook & 결제 흐름 예제
+
+```tsx
+import { useEffect, useState } from 'react';
+
+export function useGooglePlayBilling() {
+  const [isReady, setIsReady] = useState(() => window.AuctionQuizBilling?.isBillingReady() ?? false);
+  const [products, setProducts] = useState<AuctionQuizBillingProduct[]>([]);
+  const [purchasing, setPurchasing] = useState(false);
+
+  useEffect(() => {
+    if (!window.AuctionQuizBilling) return;
+
+    // 1. 초기 상태 및 캐시된 상품 확인
+    setIsReady(window.AuctionQuizBilling.isBillingReady());
+    try {
+      const cached = JSON.parse(window.AuctionQuizBilling.getCachedProducts() || '[]');
+      if (cached.length > 0) setProducts(cached);
+    } catch {}
+
+    // 2. 이벤트 리스너 등록
+    const handleReady = (e: Event) => {
+      const ready = (e as CustomEvent<{ isReady: boolean }>).detail.isReady;
+      setIsReady(ready);
+      if (ready) {
+        // 결제 서비스 준비 시 상품 목록 자동 조회
+        window.AuctionQuizBilling?.queryProductDetails();
+      }
+    };
+
+    const handleProducts = (e: Event) => {
+      const { success, products } = (
+        e as CustomEvent<{ success: boolean; products: AuctionQuizBillingProduct[] }>
+      ).detail;
+      if (success) setProducts(products);
+    };
+
+    const handlePurchase = async (e: Event) => {
+      setPurchasing(false);
+      const { status, purchase, error } = (
+        e as CustomEvent<{
+          status: 'purchased' | 'pending' | 'canceled' | 'failed';
+          purchase: AuctionQuizBillingPurchase | null;
+          error: string | null;
+        }>
+      ).detail;
+
+      if (status === 'purchased' && purchase) {
+        // [중요] 서버에 영수증 검증 요청
+        const verified = await verifyPurchaseOnBackend(purchase);
+        if (verified) {
+          // 소모성 상품(코인/힌트)인 경우 소비 처리 -> 그래야 다음 번 재구매 가능
+          window.AuctionQuizBilling?.consumePurchase(purchase.purchaseToken);
+          alert('구매가 완료되었습니다!');
+        }
+      } else if (status === 'canceled') {
+        console.log('사용자가 결제를 취소했습니다.');
+      } else {
+        alert(`결제 오류: ${error || '결제에 실패했습니다.'}`);
+      }
+    };
+
+    window.addEventListener('auction-quiz-billing-ready', handleReady);
+    window.addEventListener('auction-quiz-billing-products', handleProducts);
+    window.addEventListener('auction-quiz-billing-purchase', handlePurchase);
+
+    return () => {
+      window.removeEventListener('auction-quiz-billing-ready', handleReady);
+      window.removeEventListener('auction-quiz-billing-products', handleProducts);
+      window.removeEventListener('auction-quiz-billing-purchase', handlePurchase);
+    };
+  }, []);
+
+  const buyProduct = (productId: string) => {
+    setPurchasing(true);
+    window.AuctionQuizBilling?.purchase(productId);
+  };
+
+  return { isReady, products, purchasing, buyProduct };
+}
+```
 ```
 
 ### 8. 출시 전 체크리스트

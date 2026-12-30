@@ -17,6 +17,12 @@
 -keep class com.auctionquiz.app.data.** {
     *;
 }
+-keep class com.auctionquiz.app.billing.** {
+    *;
+}
+-keep class com.android.billingclient.** {
+    *;
+}
 -keep class com.auctionquiz.app.notifications.PushMessage* {
     *;
 }

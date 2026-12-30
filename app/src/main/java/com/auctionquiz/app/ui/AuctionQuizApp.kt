@@ -57,6 +57,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.auctionquiz.app.R
 import com.auctionquiz.app.ads.AdMobManager
 import com.auctionquiz.app.ads.findActivity
+import com.auctionquiz.app.billing.BillingActionListener
+import com.auctionquiz.app.billing.PlayBillingBridge
+import com.auctionquiz.app.billing.PlayBillingManager
 import com.auctionquiz.app.bridge.AdEventListener
 import com.auctionquiz.app.bridge.AdMobBridge
 import com.auctionquiz.app.bridge.QuizWebBridge
@@ -436,6 +439,86 @@ fun AuctionQuizApp(
       ).also { adMobBridgeRef = it }
     }
 
+  var playBillingBridgeRef by remember { mutableStateOf<PlayBillingBridge?>(null) }
+  val billingManager =
+    remember(context) {
+      PlayBillingManager(
+        context = context,
+        onBillingReadyChanged = { isReady ->
+          playBillingBridgeRef?.dispatchBillingReady(isReady)
+        },
+        onPurchaseEvent = { status, purchase, error ->
+          playBillingBridgeRef?.dispatchPurchaseResult(status, purchase, error)
+        },
+      )
+    }
+
+  val billingBridge =
+    remember(context, billingManager) {
+      PlayBillingBridge(
+        billingManager = billingManager,
+        billingActionListener =
+          object : BillingActionListener {
+            override fun onLaunchPurchase(
+              productId: String,
+              offerToken: String?,
+              obfuscatedAccountId: String?,
+            ) {
+              val activity = context.findActivity()
+              if (activity == null) {
+                playBillingBridgeRef?.dispatchPurchaseResult(
+                  "failed",
+                  null,
+                  "Host activity unavailable.",
+                )
+                return
+              }
+              billingManager.launchBillingFlow(
+                activity = activity,
+                productId = productId,
+                offerToken = offerToken,
+                obfuscatedAccountId = obfuscatedAccountId,
+              ) { status, error ->
+                if (status == "failed") {
+                  playBillingBridgeRef?.dispatchPurchaseResult(status, null, error)
+                }
+              }
+            }
+
+            override fun onQueryProductDetails(
+              customInappIds: List<String>?,
+              customSubsIds: List<String>?,
+            ) {
+              billingManager.queryProductDetails(
+                customInappIds = customInappIds,
+                customSubsIds = customSubsIds,
+              ) { success, products, error ->
+                playBillingBridgeRef?.dispatchProductDetails(success, products, error)
+              }
+            }
+
+            override fun onConsumePurchase(purchaseToken: String) {
+              billingManager.consumePurchase(purchaseToken) { success, error ->
+                playBillingBridgeRef?.dispatchConsumeResult(success, purchaseToken, error)
+              }
+            }
+
+            override fun onAcknowledgePurchase(purchaseToken: String) {
+              billingManager.acknowledgePurchase(purchaseToken) { success, error ->
+                playBillingBridgeRef?.dispatchAcknowledgeResult(success, purchaseToken, error)
+              }
+            }
+
+            override fun onQueryPurchases() {
+              billingManager.queryPurchases { success, purchases, error ->
+                playBillingBridgeRef?.dispatchPurchasesList(success, purchases, error)
+              }
+            }
+          },
+        getWebView = { webViewRef },
+      ).also { playBillingBridgeRef = it }
+    }
+
   val bridge =
     remember(identityStore) {
       QuizWebBridge(
@@ -488,6 +571,11 @@ fun AuctionQuizApp(
       android.util.Log.w("AuctionQuizApp", "AdMob initialization bypassed", e)
     }
     try {
+      billingManager.initialize()
+    } catch (e: Throwable) {
+      android.util.Log.w("AuctionQuizApp", "Billing initialization bypassed", e)
+    }
+    try {
       if (
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
           !hasRequestedNotificationPermission &&
@@ -535,6 +623,7 @@ fun AuctionQuizApp(
 
         addJavascriptInterface(bridge, QuizWebBridge.JS_INTERFACE_NAME)
         addJavascriptInterface(adMobBridge, AdMobBridge.JS_INTERFACE_NAME)
+        addJavascriptInterface(billingBridge, PlayBillingBridge.JS_INTERFACE_NAME)
 
         webViewClient =
           object : WebViewClient() {
@@ -546,6 +635,7 @@ fun AuctionQuizApp(
               )
               bridge.updateCurrentUrl(url)
               adMobBridge.updateCurrentUrl(url)
+              billingBridge.updateCurrentUrl(url)
               pageLoaded = false
               isLoading = true
               hasLoadError = false
@@ -560,6 +650,7 @@ fun AuctionQuizApp(
               view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
               bridge.updateCurrentUrl(url)
               adMobBridge.updateCurrentUrl(url)
+              billingBridge.updateCurrentUrl(url)
               pageLoaded = true
               isLoading = false
               if (view != null) {
@@ -576,6 +667,9 @@ fun AuctionQuizApp(
                   status = currentNetwork,
                   reason = "initial",
                 )
+                if (billingManager.isReady()) {
+                  billingBridge.dispatchBillingReady(true)
+                }
               }
             }
 
@@ -762,6 +856,7 @@ fun AuctionQuizApp(
   DisposableEffect(Unit) {
     onDispose {
       hideBannersInternal(null, false)
+      billingManager.destroy()
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
       popupWindows.toList().forEach { entry ->
@@ -772,6 +867,7 @@ fun AuctionQuizApp(
       popupWindows.clear()
       webView.removeJavascriptInterface(QuizWebBridge.JS_INTERFACE_NAME)
       webView.removeJavascriptInterface(AdMobBridge.JS_INTERFACE_NAME)
+      webView.removeJavascriptInterface(PlayBillingBridge.JS_INTERFACE_NAME)
       webView.destroy()
       webViewRef = null
     }
@@ -951,6 +1047,13 @@ fun AuctionQuizApp(
           }
           if (pageLoaded) {
             syncNotificationStateToWeb(true)
+            if (billingManager.isReady()) {
+              billingManager.queryPurchases { success, purchases, _ ->
+                if (success && purchases.isNotEmpty()) {
+                  playBillingBridgeRef?.dispatchPurchasesList(true, purchases, null)
+                }
+              }
+            }
             val currentNetwork = NetworkMonitor.getCurrentStatus(context)
             if (currentNetwork != lastDispatchedNetworkStatus) {
               lastDispatchedNetworkStatus = currentNetwork

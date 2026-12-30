@@ -58,6 +58,9 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
@@ -67,4 +70,128 @@ jobs:
           name: auction-quiz-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Resolve TEST_MODE
+        id: test_mode
+        env:
+          RAW_TEST_MODE: ${{ secrets.TEST_MODE }}
+        run: |
+          MODE="$(printf '%s' "${RAW_TEST_MODE:-}" | tr -d '[:space:]')"
+          case "$MODE" in
+            1|2)
+              echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+              echo "Selected device test mode: $MODE"
+              ;;
+            ""|0)
+              echo "mode=0" >> "$GITHUB_OUTPUT"
+              echo "TEST_MODE not set (or 0); skipping device tests."
+              ;;
+            *)
+              echo "mode=0" >> "$GITHUB_OUTPUT"
+              echo "::warning::Unsupported TEST_MODE value; expected 1 (Firebase Test Lab) or 2 (Emulator). Skipping device tests."
+              ;;
+          esac
+
+      # --- Mode 1: Firebase Test Lab (Robo Test) ---
+      - name: Validate Firebase Test Lab configuration
+        id: ftl_config
+        if: steps.test_mode.outputs.mode == '1'
+        env:
+          FIREBASE_TEST_LAB_SA_KEY: ${{ secrets.FIREBASE_TEST_LAB_SA_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          if [ -z "${FIREBASE_TEST_LAB_SA_KEY:-}" ]; then
+            echo "::error::TEST_MODE=1 requires the FIREBASE_TEST_LAB_SA_KEY repository secret (GCP service account JSON)."
+            exit 1
+          fi
+          PROJECT_ID="${FIREBASE_PROJECT_ID:-}"
+          if [ -z "$PROJECT_ID" ] && [ -f app/google-services.json ]; then
+            PROJECT_ID="$(jq -r '.project_info.project_id // empty' app/google-services.json)"
+          fi
+          if [ -z "$PROJECT_ID" ]; then
+            echo "::error::Could not determine Firebase project ID. Set FIREBASE_PROJECT_ID secret or provide GOOGLE_SERVICES_JSON."
+            exit 1
+          fi
+          echo "project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud (Firebase Test Lab)
+        if: steps.test_mode.outputs.mode == '1'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_TEST_LAB_SA_KEY }}
+
+      - name: Set up Google Cloud CLI
+        if: steps.test_mode.outputs.mode == '1'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Run Firebase Test Lab Robo test
+        if: steps.test_mode.outputs.mode == '1'
+        env:
+          PROJECT_ID: ${{ steps.ftl_config.outputs.project_id }}
+        run: |
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::Debug APK not found."
+            exit 1
+          fi
+          gcloud firebase test android run \
+            --project "$PROJECT_ID" \
+            --type robo \
+            --app "$APK_PATH" \
+            --device model=shiba,version=34,locale=ko,orientation=portrait \
+            --timeout 3m
+
+      # --- Mode 2: GitHub Actions Android Emulator Smoke Test ---
+      - name: Enable KVM group permissions
+        if: steps.test_mode.outputs.mode == '2'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android Emulator smoke test
+        if: steps.test_mode.outputs.mode == '2'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p test-results
+            APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+            if [ -z "$APK_PATH" ]; then
+              echo "::error::Debug APK not found."
+              exit 1
+            fi
+            adb logcat -c
+            adb install -r "$APK_PATH"
+            adb shell input keyevent 82 || true
+            adb shell am start -W -n com.auctionquiz.app/.MainActivity
+            sleep 10
+            adb exec-out screencap -p > test-results/emulator-launch.png || true
+            adb logcat -d -v time > test-results/emulator-logcat.txt || true
+            PID="$(adb shell pidof com.auctionquiz.app | tr -d '\r\n' || true)"
+            if [ -z "$PID" ]; then
+              echo "::error::App process com.auctionquiz.app is not running after launch."
+              exit 1
+            fi
+            if grep -qE "FATAL EXCEPTION|ANR in com\.auctionquiz\.app" test-results/emulator-logcat.txt; then
+              echo "::error::Crash or ANR detected in emulator logcat."
+              grep -n -C 5 -E "FATAL EXCEPTION|ANR in com\.auctionquiz\.app" test-results/emulator-logcat.txt || true
+              exit 1
+            fi
+            echo "Emulator smoke test passed (pid=$PID)."
+
+      - name: Upload Emulator test results
+        if: always() && steps.test_mode.outputs.mode == '2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: auction-quiz-emulator-test-results
+          path: test-results/
+          if-no-files-found: warn
           retention-days: 14
