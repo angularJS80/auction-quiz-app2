@@ -503,6 +503,21 @@ PLAY_BILLING_PUBLIC_KEY=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...
 ### 2. TypeScript 타입 정의
 
 ```ts
+// 상품 옵션/오퍼 정보 (1회성 멀티 구매옵션 및 구독 요금제 포함)
+export type AuctionQuizBillingOfferOption = {
+  productType: 'inapp' | 'subs';
+  purchaseOptionId: string | null;       // 1회성 상품 구매 옵션 ID
+  basePlanId: string | null;             // 구독 기본 요금제 ID
+  offerId: string | null;                // 프로모션/할인 오퍼 ID
+  offerToken: string | null;             // 결제 시 전달하는 오퍼 토큰
+  formattedPrice: string;
+  priceAmountMicros: number;
+  priceCurrencyCode: string;
+  offerTags: string[];
+  rentalPeriod: string | null;           // 대여 옵션 기간 (ISO 8601)
+  rentalExpirationPeriod: string | null; // 대여 만료 유예 기간 (ISO 8601)
+};
+
 // 상품 정보
 export type AuctionQuizBillingProduct = {
   productId: string;
@@ -512,8 +527,12 @@ export type AuctionQuizBillingProduct = {
   formattedPrice: string;       // 예: "₩1,200", "$0.99" (사용자 현지 통화 자동 서식)
   priceAmountMicros: number;    // 예: 1200000000
   priceCurrencyCode: string;    // 예: "KRW", "USD"
-  offerToken: string | null;    // 구독 상품의 경우 오퍼 토큰 포함
+  offerToken: string | null;    // 기본 오퍼 토큰 (1회성 멀티 옵션 및 구독 모두 포함)
   originalJson: string | null;
+  purchaseOptionId: string | null;
+  basePlanId: string | null;
+  offerId: string | null;
+  options: AuctionQuizBillingOfferOption[]; // 사용 가능한 전체 옵션/오퍼 목록
 };
 
 // 결제 결과 정보
@@ -528,6 +547,13 @@ export type AuctionQuizBillingPurchase = {
   signature: string | null;     // Google Play 서명값
   originalJson: string | null;  // 검증용 원본 JSON 문자열
   signatureVerified: boolean;   // 공개키가 설정된 경우 로컬 RSA 서명 일치 여부
+  products: string[];
+  quantity: number;
+  productType: 'inapp' | 'subs' | null;
+  purchaseOptionId: string | null; // 결제 요청 시 선택/매칭된 구매 옵션 ID
+  offerToken: string | null;       // 결제 요청 시 전달된 오퍼 토큰
+  basePlanId: string | null;       // 구독 기본 요금제 ID
+  offerId: string | null;          // 매칭된 오퍼 ID
 };
 ```
 
@@ -541,7 +567,8 @@ export type AuctionQuizBillingPurchase = {
 | `getConfiguredProductIds()` | - | 환경변수에 등록된 상품 ID 목록 반환 (`{ inapp: string[], subs: string[], hasPublicKey: boolean }`) |
 | `getCachedProducts()` | - | 현재 캐시된 상품 상세 목록 반환 (`AuctionQuizBillingProduct[]`) |
 | `queryProductDetails(productIdsJson?, type?)` | 선택 (JSON 배열 문자열, `'inapp' \| 'subs'`) | 상품 정보 조회 요청. 인자 생략 시 환경변수에 등록된 상품 전체 자동 조회 |
-| `purchase(productId, offerToken?, obfuscatedAccountId?)` | `productId` (필수), `offerToken` (구독 시 필수), `accountId` (선택, 사용자 식별자) | Google Play 결제 바텀시트 호출 |
+| `purchaseWithOption(productId, purchaseOptionId?, offerToken?, accountId?)` | `productId` (필수), `purchaseOptionId` (구매 옵션 ID), `offerToken`, `accountId` | 구매 옵션 ID와 오퍼 토큰을 명시해 Google Play 결제 호출 |
+| `purchase(productId, offerToken?, accountId?, purchaseOptionId?)` | 1/2/3/4인자 지원 (`inapp`/`subs`를 2번째 인자로 전달하는 호출도 자동 호환) | Google Play 결제 바텀시트 호출 |
 | `consumePurchase(purchaseToken)` | `purchaseToken` (필수) | 소모성 아이템(코인, 힌트 등) 소비 처리 (재구매 가능 상태로 전환) |
 | `acknowledgePurchase(purchaseToken)` | `purchaseToken` (필수) | 비소모성/구독 아이템 구매 승인 처리 |
 | `queryPurchases()` | - | 현재 유효한 구매 내역 조회 (복원 또는 미소비 확인용) |

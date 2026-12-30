@@ -34,9 +34,18 @@ class PlayBillingManager(
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val cachedProductDetails = ConcurrentHashMap<String, ProductDetails>()
+  private val lastLaunchSelections = ConcurrentHashMap<String, SelectedLaunchOption>()
   private val isConnected = AtomicBoolean(false)
   private val retryCount = AtomicInteger(0)
   private var isConnecting = false
+
+  private data class SelectedLaunchOption(
+    val productType: String,
+    val purchaseOptionId: String?,
+    val offerToken: String?,
+    val basePlanId: String?,
+    val offerId: String?,
+  )
 
   val inappProductIds: List<String> by lazy {
     val raw = runCatching { BuildConfig.PLAY_BILLING_INAPP_PRODUCT_IDS }.getOrNull()
@@ -162,7 +171,29 @@ class PlayBillingManager(
   }
 
   private fun handlePurchasedItem(purchase: Purchase) {
-    val firstProductId = purchase.products.firstOrNull().orEmpty()
+    val item = buildPurchaseItem(purchase, fallbackProductType = null)
+    mainHandler.post {
+      onPurchaseEvent(
+        item.purchaseState,
+        item,
+        if (!item.signatureVerified) "Signature verification failed" else null,
+      )
+    }
+  }
+
+  private fun buildPurchaseItem(purchase: Purchase, fallbackProductType: String?): BillingPurchaseItem {
+    val products = purchase.products.toList()
+    val firstProductId = products.firstOrNull().orEmpty()
+    val cachedDetails = cachedProductDetails[firstProductId]
+    val launchSelection = lastLaunchSelections[firstProductId]
+    val resolvedType =
+      launchSelection?.productType
+        ?: fallbackProductType
+        ?: when (cachedDetails?.productType) {
+          BillingClient.ProductType.SUBS -> "subs"
+          BillingClient.ProductType.INAPP -> "inapp"
+          else -> null
+        }
     val isVerified = BillingSecurity.verifyPurchase(publicKey, purchase.originalJson, purchase.signature)
     val stateString =
       when (purchase.purchaseState) {
@@ -171,23 +202,25 @@ class PlayBillingManager(
         else -> "unspecified"
       }
 
-    val item =
-      BillingPurchaseItem(
-        orderId = purchase.orderId,
-        productId = firstProductId,
-        purchaseToken = purchase.purchaseToken,
-        purchaseTime = purchase.purchaseTime,
-        purchaseState = stateString,
-        isAcknowledged = purchase.isAcknowledged,
-        isAutoRenewing = purchase.isAutoRenewing,
-        signature = purchase.signature,
-        originalJson = purchase.originalJson,
-        signatureVerified = isVerified,
-      )
-
-    mainHandler.post {
-      onPurchaseEvent(stateString, item, if (!isVerified) "Signature verification failed" else null)
-    }
+    return BillingPurchaseItem(
+      orderId = purchase.orderId,
+      productId = firstProductId,
+      purchaseToken = purchase.purchaseToken,
+      purchaseTime = purchase.purchaseTime,
+      purchaseState = stateString,
+      isAcknowledged = purchase.isAcknowledged,
+      isAutoRenewing = purchase.isAutoRenewing,
+      signature = purchase.signature,
+      originalJson = purchase.originalJson,
+      signatureVerified = isVerified,
+      products = products,
+      quantity = purchase.quantity,
+      productType = resolvedType,
+      purchaseOptionId = launchSelection?.purchaseOptionId,
+      offerToken = launchSelection?.offerToken,
+      basePlanId = launchSelection?.basePlanId,
+      offerId = launchSelection?.offerId,
+    )
   }
 
   private fun queryConfiguredProductsInternal() {
@@ -281,8 +314,8 @@ class PlayBillingManager(
         billingClient.queryProductDetailsAsync(params) { billingResult, productDetailsResult ->
           if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
             anySuccess = true
-            val detailsList = productDetailsResult?.productDetailsList.orEmpty()
-            val unfetchedList = productDetailsResult?.unfetchedProductList.orEmpty()
+            val detailsList = productDetailsResult.productDetailsList
+            val unfetchedList = productDetailsResult.unfetchedProductList
             if (unfetchedList.isNotEmpty()) {
               Log.w(
                 TAG,
@@ -315,31 +348,83 @@ class PlayBillingManager(
 
   private fun convertToBillingProductItem(details: ProductDetails): BillingProductItem {
     return if (details.productType == BillingClient.ProductType.SUBS) {
-      val defaultOffer = details.subscriptionOfferDetails?.firstOrNull()
-      val pricingPhase = defaultOffer?.pricingPhases?.pricingPhaseList?.firstOrNull()
+      val offerOptions =
+        details.subscriptionOfferDetails.orEmpty().map { offer ->
+          val pricingPhase = offer.pricingPhases.pricingPhaseList.firstOrNull()
+          BillingOfferOption(
+            productType = "subs",
+            purchaseOptionId = null,
+            basePlanId = offer.basePlanId,
+            offerId = offer.offerId,
+            offerToken = offer.offerToken,
+            formattedPrice = pricingPhase?.formattedPrice.orEmpty(),
+            priceAmountMicros = pricingPhase?.priceAmountMicros ?: 0L,
+            priceCurrencyCode = pricingPhase?.priceCurrencyCode.orEmpty(),
+            offerTags = offer.offerTags?.filterNotNull().orEmpty(),
+          )
+        }
+      val defaultOption = offerOptions.firstOrNull()
       BillingProductItem(
         productId = details.productId,
         title = details.title,
         description = details.description,
         productType = "subs",
-        formattedPrice = pricingPhase?.formattedPrice.orEmpty(),
-        priceAmountMicros = pricingPhase?.priceAmountMicros ?: 0L,
-        priceCurrencyCode = pricingPhase?.priceCurrencyCode.orEmpty(),
-        offerToken = defaultOffer?.offerToken,
+        formattedPrice = defaultOption?.formattedPrice.orEmpty(),
+        priceAmountMicros = defaultOption?.priceAmountMicros ?: 0L,
+        priceCurrencyCode = defaultOption?.priceCurrencyCode.orEmpty(),
+        offerToken = defaultOption?.offerToken,
         originalJson = null,
+        purchaseOptionId = null,
+        basePlanId = defaultOption?.basePlanId,
+        offerId = defaultOption?.offerId,
+        options = offerOptions,
       )
     } else {
-      val offer = details.oneTimePurchaseOfferDetails
+      val rawOffers =
+        details.oneTimePurchaseOfferDetailsList.orEmpty().ifEmpty {
+          listOfNotNull(details.oneTimePurchaseOfferDetails)
+        }
+      val offerOptions =
+        rawOffers.map { offer ->
+          val rental = offer.rentalDetails
+          BillingOfferOption(
+            productType = "inapp",
+            purchaseOptionId = offer.purchaseOptionId,
+            basePlanId = null,
+            offerId = offer.offerId,
+            offerToken = offer.offerToken,
+            formattedPrice = offer.formattedPrice,
+            priceAmountMicros = offer.priceAmountMicros,
+            priceCurrencyCode = offer.priceCurrencyCode,
+            offerTags = offer.offerTags?.filterNotNull().orEmpty(),
+            rentalPeriod = rental?.rentalPeriod,
+            rentalExpirationPeriod = rental?.rentalExpirationPeriod,
+          )
+        }
+      val defaultOffer = details.oneTimePurchaseOfferDetails
+      val defaultOption =
+        if (defaultOffer != null) {
+          offerOptions.firstOrNull {
+            (defaultOffer.offerToken != null && it.offerToken == defaultOffer.offerToken) ||
+              (defaultOffer.purchaseOptionId != null && it.purchaseOptionId == defaultOffer.purchaseOptionId)
+          } ?: offerOptions.firstOrNull()
+        } else {
+          offerOptions.firstOrNull()
+        }
       BillingProductItem(
         productId = details.productId,
         title = details.title,
         description = details.description,
         productType = "inapp",
-        formattedPrice = offer?.formattedPrice.orEmpty(),
-        priceAmountMicros = offer?.priceAmountMicros ?: 0L,
-        priceCurrencyCode = offer?.priceCurrencyCode.orEmpty(),
-        offerToken = null,
+        formattedPrice = defaultOffer?.formattedPrice ?: defaultOption?.formattedPrice.orEmpty(),
+        priceAmountMicros = defaultOffer?.priceAmountMicros ?: defaultOption?.priceAmountMicros ?: 0L,
+        priceCurrencyCode = defaultOffer?.priceCurrencyCode ?: defaultOption?.priceCurrencyCode.orEmpty(),
+        offerToken = defaultOffer?.offerToken ?: defaultOption?.offerToken,
         originalJson = null,
+        purchaseOptionId = defaultOffer?.purchaseOptionId ?: defaultOption?.purchaseOptionId,
+        basePlanId = null,
+        offerId = defaultOffer?.offerId ?: defaultOption?.offerId,
+        options = offerOptions,
       )
     }
   }
@@ -347,6 +432,8 @@ class PlayBillingManager(
   fun launchBillingFlow(
     activity: Activity,
     productId: String,
+    productType: String? = null,
+    purchaseOptionId: String? = null,
     offerToken: String? = null,
     obfuscatedAccountId: String? = null,
     onResult: (status: String, error: String?) -> Unit,
@@ -354,8 +441,10 @@ class PlayBillingManager(
     launchBillingFlowInternal(
       activity = activity,
       productId = productId.trim(),
-      offerToken = offerToken,
-      obfuscatedAccountId = obfuscatedAccountId,
+      productType = normalizeProductType(productType),
+      purchaseOptionId = purchaseOptionId?.trim()?.takeIf { it.isNotEmpty() },
+      offerToken = offerToken?.trim()?.takeIf { it.isNotEmpty() },
+      obfuscatedAccountId = obfuscatedAccountId?.trim()?.takeIf { it.isNotEmpty() },
       retryQueryIfMissing = true,
       onResult = onResult,
     )
@@ -364,6 +453,8 @@ class PlayBillingManager(
   private fun launchBillingFlowInternal(
     activity: Activity,
     productId: String,
+    productType: String?,
+    purchaseOptionId: String?,
     offerToken: String?,
     obfuscatedAccountId: String?,
     retryQueryIfMissing: Boolean,
@@ -391,10 +482,19 @@ class PlayBillingManager(
         mainHandler.post { onResult("failed", "Product '$productId' not found in Google Play.") }
         return
       }
-      // Query INAPP and SUBS separately to satisfy Play Billing's single-type batch rule.
+      // Query INAPP and SUBS separately or targeting the requested productType
       val queryInapp =
-        if (!offerToken.isNullOrBlank()) emptyList() else listOf(productId)
-      val querySubs = listOf(productId)
+        when (productType) {
+          "subs" -> emptyList()
+          "inapp" -> listOf(productId)
+          else -> if (!purchaseOptionId.isNullOrBlank()) listOf(productId) else if (!offerToken.isNullOrBlank()) emptyList() else listOf(productId)
+        }
+      val querySubs =
+        when (productType) {
+          "inapp" -> emptyList()
+          "subs" -> listOf(productId)
+          else -> listOf(productId)
+        }
       queryProductDetails(
         customInappIds = queryInapp,
         customSubsIds = querySubs,
@@ -403,6 +503,8 @@ class PlayBillingManager(
           launchBillingFlowInternal(
             activity = activity,
             productId = productId,
+            productType = productType,
+            purchaseOptionId = purchaseOptionId,
             offerToken = offerToken,
             obfuscatedAccountId = obfuscatedAccountId,
             retryQueryIfMissing = false,
@@ -419,25 +521,70 @@ class PlayBillingManager(
 
     try {
       val productParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(details)
+      var resolvedOfferToken: String? = null
+      var resolvedPurchaseOptionId: String? = purchaseOptionId
+      var resolvedBasePlanId: String? = null
+      var resolvedOfferId: String? = null
+      val resolvedType =
+        if (details.productType == BillingClient.ProductType.SUBS) "subs" else "inapp"
+
       if (details.productType == BillingClient.ProductType.SUBS) {
-        val resolvedOfferToken =
-          offerToken?.takeIf { it.isNotBlank() }
-            ?: details.subscriptionOfferDetails?.firstOrNull()?.offerToken
+        val subsOffers = details.subscriptionOfferDetails.orEmpty()
+        val matchedOffer =
+          subsOffers.firstOrNull { !offerToken.isNullOrBlank() && it.offerToken == offerToken }
+            ?: subsOffers.firstOrNull {
+              !purchaseOptionId.isNullOrBlank() &&
+                (it.offerId == purchaseOptionId || it.basePlanId == purchaseOptionId)
+            }
+            ?: subsOffers.firstOrNull()
+
+        resolvedOfferToken = offerToken ?: matchedOffer?.offerToken?.takeIf { it.isNotBlank() }
         if (resolvedOfferToken.isNullOrBlank()) {
           mainHandler.post {
             onResult("failed", "Missing required subscription offerToken for product '$productId'.")
           }
           return
         }
+        resolvedBasePlanId = matchedOffer?.basePlanId?.takeIf { it.isNotBlank() }
+        resolvedOfferId = matchedOffer?.offerId?.takeIf { it.isNotBlank() }
         productParamsBuilder.setOfferToken(resolvedOfferToken)
+      } else {
+        val inappOffers =
+          details.oneTimePurchaseOfferDetailsList.orEmpty().ifEmpty {
+            listOfNotNull(details.oneTimePurchaseOfferDetails)
+          }
+        val matchedOffer =
+          inappOffers.firstOrNull { !offerToken.isNullOrBlank() && it.offerToken == offerToken }
+            ?: inappOffers.firstOrNull {
+              !purchaseOptionId.isNullOrBlank() &&
+                (it.purchaseOptionId == purchaseOptionId || it.offerId == purchaseOptionId)
+            }
+            ?: details.oneTimePurchaseOfferDetails
+            ?: inappOffers.firstOrNull()
+
+        resolvedOfferToken = offerToken ?: matchedOffer?.offerToken?.takeIf { it.isNotBlank() }
+        resolvedPurchaseOptionId = matchedOffer?.purchaseOptionId?.takeIf { it.isNotBlank() } ?: purchaseOptionId
+        resolvedOfferId = matchedOffer?.offerId?.takeIf { it.isNotBlank() }
+        if (!resolvedOfferToken.isNullOrBlank()) {
+          productParamsBuilder.setOfferToken(resolvedOfferToken)
+        }
       }
+
+      lastLaunchSelections[productId] =
+        SelectedLaunchOption(
+          productType = resolvedType,
+          purchaseOptionId = resolvedPurchaseOptionId,
+          offerToken = resolvedOfferToken,
+          basePlanId = resolvedBasePlanId,
+          offerId = resolvedOfferId,
+        )
 
       val flowParamsBuilder =
         BillingFlowParams.newBuilder()
           .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
 
       if (!obfuscatedAccountId.isNullOrBlank()) {
-        val sanitizedAccountId = obfuscatedAccountId.trim().take(MAX_OBFUSCATED_ACCOUNT_ID_LENGTH)
+        val sanitizedAccountId = obfuscatedAccountId.take(MAX_OBFUSCATED_ACCOUNT_ID_LENGTH)
         flowParamsBuilder.setObfuscatedAccountId(sanitizedAccountId)
       }
 
@@ -445,10 +592,12 @@ class PlayBillingManager(
       if (result.responseCode == BillingClient.BillingResponseCode.OK) {
         mainHandler.post { onResult("launched", null) }
       } else {
+        lastLaunchSelections.remove(productId)
         val msg = result.debugMessage.ifBlank { "Launch billing error ${result.responseCode}" }
         mainHandler.post { onResult("failed", msg) }
       }
     } catch (t: Throwable) {
+      lastLaunchSelections.remove(productId)
       Log.e(TAG, "launchBillingFlow exception", t)
       mainHandler.post {
         onResult("failed", t.message ?: "Failed to launch Google Play billing flow.")
@@ -498,23 +647,8 @@ class PlayBillingManager(
       return
     }
 
-    fun finish(inappOk: Boolean, subsOk: Boolean, totalPurchases: List<Purchase>) {
-      val items = totalPurchases.map { p ->
-        val pid = p.products.firstOrNull().orEmpty()
-        val verified = BillingSecurity.verifyPurchase(publicKey, p.originalJson, p.signature)
-        BillingPurchaseItem(
-          orderId = p.orderId,
-          productId = pid,
-          purchaseToken = p.purchaseToken,
-          purchaseTime = p.purchaseTime,
-          purchaseState = if (p.purchaseState == Purchase.PurchaseState.PURCHASED) "purchased" else "pending",
-          isAcknowledged = p.isAcknowledged,
-          isAutoRenewing = p.isAutoRenewing,
-          signature = p.signature,
-          originalJson = p.originalJson,
-          signatureVerified = verified,
-        )
-      }
+    fun finish(inappOk: Boolean, subsOk: Boolean, totalPurchases: List<Pair<Purchase, String>>) {
+      val items = totalPurchases.map { (p, type) -> buildPurchaseItem(p, fallbackProductType = type) }
       val anyOk = inappOk || subsOk
       val error = if (anyOk) null else "Failed to query purchases."
       mainHandler.post { onResult(anyOk, items, error) }
@@ -523,10 +657,10 @@ class PlayBillingManager(
     try {
       val inappParams = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
       billingClient.queryPurchasesAsync(inappParams) { inappResult, inappPurchases ->
-        val totalPurchases = mutableListOf<Purchase>()
+        val totalPurchases = mutableListOf<Pair<Purchase, String>>()
         val inappOk = inappResult.responseCode == BillingClient.BillingResponseCode.OK
         if (inappOk) {
-          totalPurchases.addAll(inappPurchases)
+          inappPurchases.forEach { totalPurchases.add(it to "inapp") }
         }
         if (!isReady()) {
           finish(inappOk, false, totalPurchases)
@@ -537,7 +671,7 @@ class PlayBillingManager(
           billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
             val subsOk = subsResult.responseCode == BillingClient.BillingResponseCode.OK
             if (subsOk) {
-              totalPurchases.addAll(subsPurchases)
+              subsPurchases.forEach { totalPurchases.add(it to "subs") }
             }
             finish(inappOk, subsOk, totalPurchases)
           }
@@ -569,5 +703,13 @@ class PlayBillingManager(
     private const val TAG = "PlayBillingManager"
     private const val MAX_RETRY_ATTEMPTS = 5
     private const val MAX_OBFUSCATED_ACCOUNT_ID_LENGTH = 64
+
+    private fun normalizeProductType(raw: String?): String? {
+      return when (raw?.trim()?.lowercase()) {
+        "inapp" -> "inapp"
+        "subs", "subscription", "subscriptions" -> "subs"
+        else -> null
+      }
+    }
   }
 }

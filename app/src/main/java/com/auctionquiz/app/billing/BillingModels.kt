@@ -3,6 +3,36 @@ package com.auctionquiz.app.billing
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class BillingOfferOption(
+  val productType: String, // "inapp" or "subs"
+  val purchaseOptionId: String? = null,
+  val basePlanId: String? = null,
+  val offerId: String? = null,
+  val offerToken: String? = null,
+  val formattedPrice: String,
+  val priceAmountMicros: Long,
+  val priceCurrencyCode: String,
+  val offerTags: List<String> = emptyList(),
+  val rentalPeriod: String? = null,
+  val rentalExpirationPeriod: String? = null,
+) {
+  fun toJsonObject(): JSONObject {
+    return JSONObject().apply {
+      put("productType", productType)
+      put("purchaseOptionId", purchaseOptionId ?: JSONObject.NULL)
+      put("basePlanId", basePlanId ?: JSONObject.NULL)
+      put("offerId", offerId ?: JSONObject.NULL)
+      put("offerToken", offerToken ?: JSONObject.NULL)
+      put("formattedPrice", formattedPrice)
+      put("priceAmountMicros", priceAmountMicros)
+      put("priceCurrencyCode", priceCurrencyCode)
+      put("offerTags", JSONArray(offerTags))
+      put("rentalPeriod", rentalPeriod ?: JSONObject.NULL)
+      put("rentalExpirationPeriod", rentalExpirationPeriod ?: JSONObject.NULL)
+    }
+  }
+}
+
 data class BillingProductItem(
   val productId: String,
   val title: String,
@@ -13,6 +43,10 @@ data class BillingProductItem(
   val priceCurrencyCode: String,
   val offerToken: String? = null,
   val originalJson: String? = null,
+  val purchaseOptionId: String? = null,
+  val basePlanId: String? = null,
+  val offerId: String? = null,
+  val options: List<BillingOfferOption> = emptyList(),
 ) {
   fun toJsonObject(): JSONObject {
     return JSONObject().apply {
@@ -25,6 +59,15 @@ data class BillingProductItem(
       put("priceCurrencyCode", priceCurrencyCode)
       put("offerToken", offerToken ?: JSONObject.NULL)
       put("originalJson", originalJson ?: JSONObject.NULL)
+      put("purchaseOptionId", purchaseOptionId ?: JSONObject.NULL)
+      put("basePlanId", basePlanId ?: JSONObject.NULL)
+      put("offerId", offerId ?: JSONObject.NULL)
+      put(
+        "options",
+        JSONArray().apply {
+          options.forEach { put(it.toJsonObject()) }
+        },
+      )
     }
   }
 }
@@ -40,6 +83,13 @@ data class BillingPurchaseItem(
   val signature: String?,
   val originalJson: String?,
   val signatureVerified: Boolean,
+  val products: List<String> = emptyList(),
+  val quantity: Int = 1,
+  val productType: String? = null,
+  val purchaseOptionId: String? = null,
+  val offerToken: String? = null,
+  val basePlanId: String? = null,
+  val offerId: String? = null,
 ) {
   fun toJsonObject(): JSONObject {
     return JSONObject().apply {
@@ -53,6 +103,13 @@ data class BillingPurchaseItem(
       put("signature", signature ?: JSONObject.NULL)
       put("originalJson", originalJson ?: JSONObject.NULL)
       put("signatureVerified", signatureVerified)
+      put("products", JSONArray(products.ifEmpty { listOf(productId).filter { it.isNotEmpty() } }))
+      put("quantity", quantity)
+      put("productType", productType ?: JSONObject.NULL)
+      put("purchaseOptionId", purchaseOptionId ?: JSONObject.NULL)
+      put("offerToken", offerToken ?: JSONObject.NULL)
+      put("basePlanId", basePlanId ?: JSONObject.NULL)
+      put("offerId", offerId ?: JSONObject.NULL)
     }
   }
 }

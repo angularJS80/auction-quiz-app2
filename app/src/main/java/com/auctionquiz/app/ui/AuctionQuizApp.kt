@@ -461,6 +461,8 @@ fun AuctionQuizApp(
           object : BillingActionListener {
             override fun onLaunchPurchase(
               productId: String,
+              productType: String?,
+              purchaseOptionId: String?,
               offerToken: String?,
               obfuscatedAccountId: String?,
             ) {
@@ -476,6 +478,8 @@ fun AuctionQuizApp(
               billingManager.launchBillingFlow(
                 activity = activity,
                 productId = productId,
+                productType = productType,
+                purchaseOptionId = purchaseOptionId,
                 offerToken = offerToken,
                 obfuscatedAccountId = obfuscatedAccountId,
               ) { status, error ->

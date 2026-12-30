@@ -11,7 +11,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 interface BillingActionListener {
-  fun onLaunchPurchase(productId: String, offerToken: String?, obfuscatedAccountId: String?)
+  fun onLaunchPurchase(
+    productId: String,
+    productType: String?,
+    purchaseOptionId: String?,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+  )
   fun onQueryProductDetails(customInappIds: List<String>?, customSubsIds: List<String>?)
   fun onConsumePurchase(purchaseToken: String)
   fun onAcknowledgePurchase(purchaseToken: String)
@@ -92,42 +98,135 @@ class PlayBillingBridge(
 
   @JavascriptInterface
   fun purchase(productId: String) {
-    purchase(productId, null, null)
+    launchInternal(productId, null, null, null, null)
   }
 
   @JavascriptInterface
-  fun purchase(productId: String, offerToken: String?) {
-    purchase(productId, offerToken, null)
+  fun purchase(productId: String, productTypeOrOfferToken: String?) {
+    val arg2 = sanitizeArg(productTypeOrOfferToken).takeIf { it.isNotEmpty() }
+    if (isProductTypeToken(arg2)) {
+      launchInternal(productId, normalizeProductType(arg2), null, null, null)
+    } else {
+      launchInternal(productId, null, null, arg2, null)
+    }
   }
 
   @JavascriptInterface
-  fun purchase(productId: String, offerToken: String?, obfuscatedAccountId: String?) {
+  fun purchase(productId: String, arg2: String?, arg3: String?) {
+    val clean2 = sanitizeArg(arg2).takeIf { it.isNotEmpty() }
+    val clean3 = sanitizeArg(arg3).takeIf { it.isNotEmpty() }
+    if (isProductTypeToken(clean2)) {
+      launchInternal(productId, normalizeProductType(clean2), null, clean3, null)
+    } else {
+      launchInternal(productId, null, null, clean2, clean3)
+    }
+  }
+
+  /**
+   * Supports both:
+   * - purchase(productId, productType, offerToken, obfuscatedAccountId) when arg2 is inapp/subs/subscription
+   * - purchase(productId, offerToken, obfuscatedAccountId, purchaseOptionId)
+   */
+  @JavascriptInterface
+  fun purchase(productId: String, arg2: String?, arg3: String?, arg4: String?) {
+    val clean2 = sanitizeArg(arg2).takeIf { it.isNotEmpty() }
+    val clean3 = sanitizeArg(arg3).takeIf { it.isNotEmpty() }
+    val clean4 = sanitizeArg(arg4).takeIf { it.isNotEmpty() }
+    if (isProductTypeToken(clean2)) {
+      launchInternal(productId, normalizeProductType(clean2), null, clean3, clean4)
+    } else {
+      launchInternal(productId, null, clean4, clean2, clean3)
+    }
+  }
+
+  @JavascriptInterface
+  fun purchase(
+    productId: String,
+    productType: String?,
+    purchaseOptionId: String?,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+  ) {
+    launchInternal(productId, normalizeProductType(productType), purchaseOptionId, offerToken, obfuscatedAccountId)
+  }
+
+  @JavascriptInterface
+  fun purchaseWithOption(productId: String, purchaseOptionId: String?) {
+    launchInternal(productId, null, purchaseOptionId, null, null)
+  }
+
+  @JavascriptInterface
+  fun purchaseWithOption(productId: String, purchaseOptionId: String?, offerToken: String?) {
+    launchInternal(productId, null, purchaseOptionId, offerToken, null)
+  }
+
+  @JavascriptInterface
+  fun purchaseWithOption(
+    productId: String,
+    purchaseOptionId: String?,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+  ) {
+    launchInternal(productId, null, purchaseOptionId, offerToken, obfuscatedAccountId)
+  }
+
+  @JavascriptInterface
+  fun purchaseWithOption(
+    productId: String,
+    productType: String?,
+    purchaseOptionId: String?,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+  ) {
+    launchInternal(productId, normalizeProductType(productType), purchaseOptionId, offerToken, obfuscatedAccountId)
+  }
+
+  @JavascriptInterface
+  fun buy(productId: String) {
+    purchase(productId)
+  }
+
+  @JavascriptInterface
+  fun buy(productId: String, productTypeOrOfferToken: String?) {
+    purchase(productId, productTypeOrOfferToken)
+  }
+
+  @JavascriptInterface
+  fun buy(productId: String, arg2: String?, arg3: String?) {
+    purchase(productId, arg2, arg3)
+  }
+
+  @JavascriptInterface
+  fun launchPurchase(productId: String, arg2: String?, arg3: String?, arg4: String?) {
+    purchase(productId, arg2, arg3, arg4)
+  }
+
+  private fun launchInternal(
+    productId: String,
+    productType: String?,
+    purchaseOptionId: String?,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+  ) {
     if (!currentOriginAllowed) return
     val cleanPid = sanitizeArg(productId)
+    val cleanType = normalizeProductType(sanitizeArg(productType))
+    val cleanOptionId = sanitizeArg(purchaseOptionId).takeIf { it.isNotEmpty() }
     val cleanOfferToken = sanitizeArg(offerToken).takeIf { it.isNotEmpty() }
     val cleanAccountId = sanitizeArg(obfuscatedAccountId).takeIf { it.isNotEmpty() }
     if (cleanPid.isEmpty()) return
 
     mainHandler.post {
       if (currentOriginAllowed) {
-        billingActionListener.onLaunchPurchase(cleanPid, cleanOfferToken, cleanAccountId)
+        billingActionListener.onLaunchPurchase(
+          productId = cleanPid,
+          productType = cleanType,
+          purchaseOptionId = cleanOptionId,
+          offerToken = cleanOfferToken,
+          obfuscatedAccountId = cleanAccountId,
+        )
       }
     }
-  }
-
-  @JavascriptInterface
-  fun buy(productId: String) {
-    purchase(productId, null, null)
-  }
-
-  @JavascriptInterface
-  fun buy(productId: String, offerToken: String?) {
-    purchase(productId, offerToken, null)
-  }
-
-  @JavascriptInterface
-  fun launchPurchase(productId: String, offerToken: String?, obfuscatedAccountId: String?) {
-    purchase(productId, offerToken, obfuscatedAccountId)
   }
 
   @JavascriptInterface
@@ -285,6 +384,19 @@ class PlayBillingBridge(
         ""
       } else {
         trimmed
+      }
+    }
+
+    private fun isProductTypeToken(raw: String?): Boolean {
+      val clean = sanitizeArg(raw).lowercase()
+      return clean == "inapp" || clean == "subs" || clean == "subscription" || clean == "subscriptions"
+    }
+
+    private fun normalizeProductType(raw: String?): String? {
+      return when (sanitizeArg(raw).lowercase()) {
+        "inapp" -> "inapp"
+        "subs", "subscription", "subscriptions" -> "subs"
+        else -> null
       }
     }
   }

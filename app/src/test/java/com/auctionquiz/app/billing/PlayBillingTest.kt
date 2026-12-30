@@ -46,7 +46,17 @@ class PlayBillingTest {
   }
 
   @Test
-  fun `BillingProductItem serializes to clean JSON`() {
+  fun `BillingProductItem serializes options and purchaseOptionId to clean JSON`() {
+    val option =
+      BillingOfferOption(
+        productType = "inapp",
+        purchaseOptionId = "opt_pack_10",
+        offerId = "offer_discount_10",
+        offerToken = "tok_opt_10",
+        formattedPrice = "₩1,200",
+        priceAmountMicros = 1200000000L,
+        priceCurrencyCode = "KRW",
+      )
     val item =
       BillingProductItem(
         productId = "coin_100",
@@ -56,7 +66,10 @@ class PlayBillingTest {
         formattedPrice = "₩1,200",
         priceAmountMicros = 1200000000L,
         priceCurrencyCode = "KRW",
-        offerToken = null,
+        offerToken = "tok_opt_10",
+        purchaseOptionId = "opt_pack_10",
+        offerId = "offer_discount_10",
+        options = listOf(option),
       )
 
     val json = item.toJsonObject()
@@ -65,11 +78,18 @@ class PlayBillingTest {
     assertEquals("inapp", json.getString("productType"))
     assertEquals("₩1,200", json.getString("formattedPrice"))
     assertEquals("KRW", json.getString("priceCurrencyCode"))
-    assertTrue(json.isNull("offerToken"))
+    assertEquals("tok_opt_10", json.getString("offerToken"))
+    assertEquals("opt_pack_10", json.getString("purchaseOptionId"))
+    assertTrue(json.isNull("basePlanId"))
+    assertEquals(1, json.getJSONArray("options").length())
+    assertEquals(
+      "opt_pack_10",
+      json.getJSONArray("options").getJSONObject(0).getString("purchaseOptionId"),
+    )
   }
 
   @Test
-  fun `BillingPurchaseItem serializes to clean JSON`() {
+  fun `BillingPurchaseItem serializes selected option fields to clean JSON`() {
     val purchase =
       BillingPurchaseItem(
         orderId = "GPA.1234-5678",
@@ -82,6 +102,11 @@ class PlayBillingTest {
         signature = "sig_dummy",
         originalJson = """{"orderId":"GPA.1234-5678"}""",
         signatureVerified = true,
+        products = listOf("coin_100"),
+        quantity = 1,
+        productType = "inapp",
+        purchaseOptionId = "opt_pack_10",
+        offerToken = "tok_opt_10",
       )
 
     val json = purchase.toJsonObject()
@@ -91,13 +116,25 @@ class PlayBillingTest {
     assertEquals("purchased", json.getString("purchaseState"))
     assertTrue(json.getBoolean("signatureVerified"))
     assertFalse(json.getBoolean("isAcknowledged"))
+    assertEquals("inapp", json.getString("productType"))
+    assertEquals("opt_pack_10", json.getString("purchaseOptionId"))
+    assertEquals("tok_opt_10", json.getString("offerToken"))
+    assertEquals(1, json.getInt("quantity"))
   }
 
   private class RecordingBillingListener : BillingActionListener {
     val events = mutableListOf<String>()
 
-    override fun onLaunchPurchase(productId: String, offerToken: String?, obfuscatedAccountId: String?) {
-      events.add("purchase:$productId:${offerToken.orEmpty()}:${obfuscatedAccountId.orEmpty()}")
+    override fun onLaunchPurchase(
+      productId: String,
+      productType: String?,
+      purchaseOptionId: String?,
+      offerToken: String?,
+      obfuscatedAccountId: String?,
+    ) {
+      events.add(
+        "purchase:$productId:${productType.orEmpty()}:${purchaseOptionId.orEmpty()}:${offerToken.orEmpty()}:${obfuscatedAccountId.orEmpty()}",
+      )
     }
 
     override fun onQueryProductDetails(customInappIds: List<String>?, customSubsIds: List<String>?) {
@@ -140,7 +177,10 @@ class PlayBillingTest {
     assertTrue(configured.has("inapp"))
     assertTrue(configured.has("subs"))
 
-    bridge.purchase("coin_100", "offer_tok", "user_123")
+    bridge.purchase("coin_100", "inapp", "offer_tok", "user_123")
+    bridge.purchaseWithOption("quiz_magnifier", "opt_10", "offer_tok_opt")
+    bridge.purchase("quiz_magnifier", "offer_tok_4", "user_456", "opt_4arg")
+    bridge.purchase("quiz_pass", "offer_legacy_3", "user_789")
     bridge.consumePurchase("tok_1")
     bridge.acknowledgePurchase("tok_2")
     bridge.queryPurchases()
@@ -149,7 +189,10 @@ class PlayBillingTest {
 
     assertEquals(
       listOf(
-        "purchase:coin_100:offer_tok:user_123",
+        "purchase:coin_100:inapp::offer_tok:user_123",
+        "purchase:quiz_magnifier::opt_10:offer_tok_opt:",
+        "purchase:quiz_magnifier::opt_4arg:offer_tok_4:user_456",
+        "purchase:quiz_pass:::offer_legacy_3:user_789",
         "consume:tok_1",
         "acknowledge:tok_2",
         "queryPurchases",
@@ -183,7 +226,7 @@ class PlayBillingTest {
         com.android.billingclient.api.QueryProductDetailsParams.newBuilder()
           .setProductList(products)
           .build()
-      assertTrue(params != null)
+      org.junit.Assert.assertNotNull(params)
     }
 
     assertTrue(manager.buildProductDetailsQueryGroups(emptyList(), emptyList()).isEmpty())
