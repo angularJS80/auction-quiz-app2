@@ -65,6 +65,7 @@ class PlayBillingManager(
           .enableOneTimeProducts()
           .build()
       )
+      .enableAutoServiceReconnection()
       .build()
   }
 
@@ -107,9 +108,8 @@ class PlayBillingManager(
   override fun onBillingServiceDisconnected() {
     isConnecting = false
     isConnected.set(false)
-    Log.w(TAG, "Google Play Billing service disconnected. Scheduling reconnect...")
+    Log.w(TAG, "Google Play Billing service disconnected. Auto reconnection will handle recovery.")
     mainHandler.post { onBillingReadyChanged(false) }
-    scheduleConnectionRetry()
   }
 
   private fun scheduleConnectionRetry() {
@@ -229,8 +229,17 @@ class PlayBillingManager(
 
     val params = QueryProductDetailsParams.newBuilder().setProductList(productList).build()
 
-    billingClient.queryProductDetailsAsync(params) { billingResult, detailsList ->
+    billingClient.queryProductDetailsAsync(params) { billingResult, productDetailsResult ->
       if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+        val detailsList = productDetailsResult.productDetailsList
+        val unfetchedList = productDetailsResult.unfetchedProductList
+        if (unfetchedList.isNotEmpty()) {
+          Log.w(
+            TAG,
+            "Unfetched products: " +
+              unfetchedList.joinToString { "${it.productId}(status=${it.statusCode})" },
+          )
+        }
         val resultItems = mutableListOf<BillingProductItem>()
         for (details in detailsList) {
           cachedProductDetails[details.productId] = details

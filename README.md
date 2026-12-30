@@ -477,7 +477,7 @@ window.addEventListener('auction-quiz-ad-event', (e) => {
 
 ## Google Play 인앱결제 연동 (`window.AuctionQuizBilling`)
 
-Android 앱은 **Google Play Billing Library (7.1.1)**를 탑재하고 있으며, WebView 내부의 웹앱은 `window.AuctionQuizBilling` JavaScript 브리지 및 브라우저 이벤트를 통해 인앱 상품 및 구독을 조회하고 결제를 요청할 수 있습니다.
+Android 앱은 **Google Play Billing Library (8.3.0)**를 탑재하고 있으며, WebView 내부의 웹앱은 `window.AuctionQuizBilling` JavaScript 브리지 및 브라우저 이벤트를 통해 인앱 상품 및 구독을 조회하고 결제를 요청할 수 있습니다.
 
 > 이 브리지는 보안 검증을 통과한 `https://auction-quiz.unbone80.workers.dev` 도메인에서만 동작합니다.
 
