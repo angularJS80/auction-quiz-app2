@@ -70,7 +70,7 @@ class PlayBillingBridge(
   fun queryProductDetails(productIdsJson: String?, productType: String?) {
     if (!currentOriginAllowed) return
     val sanitizedIds = BillingConfigParser.parseProductIds(productIdsJson).takeIf { it.isNotEmpty() }
-    val type = productType?.trim()?.lowercase()
+    val type = sanitizeArg(productType).lowercase().takeIf { it.isNotEmpty() }
 
     val customInapp =
       when (type) {
@@ -164,9 +164,21 @@ class PlayBillingBridge(
     }
   }
 
+  private fun dispatchScript(script: String) {
+    val runnable = {
+      val webView = getWebView()
+      if (webView != null && QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) {
+        runCatching { webView.evaluateJavascript(script, null) }
+      }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      runnable()
+    } else {
+      mainHandler.post { runnable() }
+    }
+  }
+
   fun dispatchBillingReady(isReady: Boolean) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
     val script =
       """
       (function() {
@@ -177,13 +189,10 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'ready', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   fun dispatchProductDetails(success: Boolean, products: List<BillingProductItem>, error: String?) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
-
     val array = JSONArray()
     products.forEach { array.put(it.toJsonObject()) }
     val productsJson = array.toString()
@@ -200,13 +209,10 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'products', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   fun dispatchPurchaseResult(status: String, purchase: BillingPurchaseItem?, error: String?) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
-
     val qStatus = QuizWebBridge.quoteJsonString(status)
     val purchaseJson = purchase?.toJsonObject()?.toString() ?: "null"
     val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
@@ -219,13 +225,10 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'purchase', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   fun dispatchConsumeResult(success: Boolean, purchaseToken: String, error: String?) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
-
     val qToken = QuizWebBridge.quoteJsonString(purchaseToken)
     val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
 
@@ -237,13 +240,10 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'consume', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   fun dispatchAcknowledgeResult(success: Boolean, purchaseToken: String, error: String?) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
-
     val qToken = QuizWebBridge.quoteJsonString(purchaseToken)
     val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
 
@@ -255,13 +255,10 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'acknowledge', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   fun dispatchPurchasesList(success: Boolean, purchases: List<BillingPurchaseItem>, error: String?) {
-    val webView = getWebView() ?: return
-    if (!QuizNotificationHelper.isAllowedQuizOrigin(webView.url)) return
-
     val array = JSONArray()
     purchases.forEach { array.put(it.toJsonObject()) }
     val purchasesJson = array.toString()
@@ -276,7 +273,7 @@ class PlayBillingBridge(
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'purchases', payload: payload } }));
       })();
       """.trimIndent()
-    webView.evaluateJavascript(script, null)
+    dispatchScript(script)
   }
 
   companion object {

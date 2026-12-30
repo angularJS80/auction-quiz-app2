@@ -73,7 +73,15 @@ class PlayBillingManager(
     startBillingConnection()
   }
 
-  fun isReady(): Boolean = isConnected.get() && billingClient.isReady
+  fun isReady(): Boolean {
+    if (!isConnected.get()) return false
+    return try {
+      billingClient.isReady
+    } catch (t: Throwable) {
+      Log.w(TAG, "Error checking BillingClient.isReady", t)
+      false
+    }
+  }
 
   private fun startBillingConnection() {
     if (isConnected.get() || isConnecting) return
@@ -190,6 +198,43 @@ class PlayBillingManager(
     )
   }
 
+  /**
+   * Play Billing requires every QueryProductDetailsParams batch to contain
+   * a single ProductType. Mixing INAPP and SUBS throws IllegalArgumentException.
+   */
+  internal fun buildProductDetailsQueryGroups(
+    inappIds: List<String>,
+    subsIds: List<String>,
+  ): List<Pair<String, List<QueryProductDetailsParams.Product>>> {
+    val groups = mutableListOf<Pair<String, List<QueryProductDetailsParams.Product>>>()
+    val cleanInapp = inappIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val cleanSubs = subsIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    if (cleanInapp.isNotEmpty()) {
+      val inappProducts =
+        cleanInapp.map { id ->
+          QueryProductDetailsParams.Product.newBuilder()
+            .setProductId(id)
+            .setProductType(BillingClient.ProductType.INAPP)
+            .build()
+        }
+      groups.add(BillingClient.ProductType.INAPP to inappProducts)
+    }
+
+    if (cleanSubs.isNotEmpty()) {
+      val subsProducts =
+        cleanSubs.map { id ->
+          QueryProductDetailsParams.Product.newBuilder()
+            .setProductId(id)
+            .setProductType(BillingClient.ProductType.SUBS)
+            .build()
+        }
+      groups.add(BillingClient.ProductType.SUBS to subsProducts)
+    }
+
+    return groups
+  }
+
   fun queryProductDetails(
     customInappIds: List<String>? = null,
     customSubsIds: List<String>? = null,
@@ -197,61 +242,75 @@ class PlayBillingManager(
   ) {
     if (!isReady()) {
       startBillingConnection()
-      onResult(false, emptyList(), "Google Play Billing is not connected yet.")
+      mainHandler.post {
+        onResult(false, emptyList(), "Google Play Billing is not connected yet.")
+      }
       return
     }
 
     val inappTargets = customInappIds ?: inappProductIds
     val subsTargets = customSubsIds ?: subsProductIds
+    val queryGroups = buildProductDetailsQueryGroups(inappTargets, subsTargets)
 
-    val productList = mutableListOf<QueryProductDetailsParams.Product>()
-    inappTargets.filter { it.isNotBlank() }.forEach { id ->
-      productList.add(
-        QueryProductDetailsParams.Product.newBuilder()
-          .setProductId(id)
-          .setProductType(BillingClient.ProductType.INAPP)
-          .build()
-      )
-    }
-    subsTargets.filter { it.isNotBlank() }.forEach { id ->
-      productList.add(
-        QueryProductDetailsParams.Product.newBuilder()
-          .setProductId(id)
-          .setProductType(BillingClient.ProductType.SUBS)
-          .build()
-      )
-    }
-
-    if (productList.isEmpty()) {
-      onResult(true, emptyList(), null)
+    if (queryGroups.isEmpty()) {
+      mainHandler.post { onResult(true, emptyList(), null) }
       return
     }
 
-    val params = QueryProductDetailsParams.newBuilder().setProductList(productList).build()
+    val collectedItems = linkedMapOf<String, BillingProductItem>()
+    val errors = mutableListOf<String>()
+    var anySuccess = false
 
-    billingClient.queryProductDetailsAsync(params) { billingResult, productDetailsResult ->
-      if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-        val detailsList = productDetailsResult.productDetailsList
-        val unfetchedList = productDetailsResult.unfetchedProductList
-        if (unfetchedList.isNotEmpty()) {
-          Log.w(
-            TAG,
-            "Unfetched products: " +
-              unfetchedList.joinToString { "${it.productId}(status=${it.statusCode})" },
-          )
+    fun runNext(index: Int) {
+      if (index >= queryGroups.size) {
+        val items = collectedItems.values.toList()
+        val finalError = if (anySuccess || items.isNotEmpty()) null else errors.joinToString("; ").ifBlank { "Failed to query products." }
+        mainHandler.post { onResult(anySuccess || items.isNotEmpty(), items, finalError) }
+        return
+      }
+
+      if (!isReady()) {
+        errors.add("Google Play Billing disconnected while querying products.")
+        runNext(queryGroups.size)
+        return
+      }
+
+      val (productType, products) = queryGroups[index]
+      try {
+        val params = QueryProductDetailsParams.newBuilder().setProductList(products).build()
+        billingClient.queryProductDetailsAsync(params) { billingResult, productDetailsResult ->
+          if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+            anySuccess = true
+            val detailsList = productDetailsResult?.productDetailsList.orEmpty()
+            val unfetchedList = productDetailsResult?.unfetchedProductList.orEmpty()
+            if (unfetchedList.isNotEmpty()) {
+              Log.w(
+                TAG,
+                "Unfetched $productType products: " +
+                  unfetchedList.joinToString { "${it.productId}(status=${it.statusCode})" },
+              )
+            }
+            for (details in detailsList) {
+              cachedProductDetails[details.productId] = details
+              val item = convertToBillingProductItem(details)
+              collectedItems[details.productId] = item
+            }
+          } else {
+            val msg = billingResult.debugMessage.ifBlank { "Query error code ${billingResult.responseCode}" }
+            Log.w(TAG, "queryProductDetailsAsync failed for type=$productType: $msg")
+            errors.add(msg)
+          }
+          runNext(index + 1)
         }
-        val resultItems = mutableListOf<BillingProductItem>()
-        for (details in detailsList) {
-          cachedProductDetails[details.productId] = details
-          val item = convertToBillingProductItem(details)
-          resultItems.add(item)
-        }
-        mainHandler.post { onResult(true, resultItems, null) }
-      } else {
-        val msg = billingResult.debugMessage.ifBlank { "Query error code ${billingResult.responseCode}" }
-        mainHandler.post { onResult(false, emptyList(), msg) }
+      } catch (t: Throwable) {
+        val msg = t.message ?: "Unexpected error querying $productType products."
+        Log.e(TAG, "queryProductDetailsAsync threw for type=$productType", t)
+        errors.add(msg)
+        runNext(index + 1)
       }
     }
+
+    runNext(0)
   }
 
   private fun convertToBillingProductItem(details: ProductDetails): BillingProductItem {
@@ -292,23 +351,67 @@ class PlayBillingManager(
     obfuscatedAccountId: String? = null,
     onResult: (status: String, error: String?) -> Unit,
   ) {
+    launchBillingFlowInternal(
+      activity = activity,
+      productId = productId.trim(),
+      offerToken = offerToken,
+      obfuscatedAccountId = obfuscatedAccountId,
+      retryQueryIfMissing = true,
+      onResult = onResult,
+    )
+  }
+
+  private fun launchBillingFlowInternal(
+    activity: Activity,
+    productId: String,
+    offerToken: String?,
+    obfuscatedAccountId: String?,
+    retryQueryIfMissing: Boolean,
+    onResult: (status: String, error: String?) -> Unit,
+  ) {
+    if (productId.isEmpty()) {
+      mainHandler.post { onResult("failed", "Product ID is empty.") }
+      return
+    }
+    if (activity.isFinishing || activity.isDestroyed) {
+      mainHandler.post { onResult("failed", "Host activity is no longer active.") }
+      return
+    }
     if (!isReady()) {
       startBillingConnection()
-      onResult("failed", "Play Billing service is not ready. Please try again in a moment.")
+      mainHandler.post {
+        onResult("failed", "Play Billing service is not ready. Please try again in a moment.")
+      }
       return
     }
 
     val details = cachedProductDetails[productId]
     if (details == null) {
-      // Try to query this product first
+      if (!retryQueryIfMissing) {
+        mainHandler.post { onResult("failed", "Product '$productId' not found in Google Play.") }
+        return
+      }
+      // Query INAPP and SUBS separately to satisfy Play Billing's single-type batch rule.
+      val queryInapp =
+        if (!offerToken.isNullOrBlank()) emptyList() else listOf(productId)
+      val querySubs = listOf(productId)
       queryProductDetails(
-        customInappIds = listOf(productId),
-        customSubsIds = listOf(productId),
+        customInappIds = queryInapp,
+        customSubsIds = querySubs,
       ) { success, _, err ->
         if (success && cachedProductDetails.containsKey(productId)) {
-          launchBillingFlow(activity, productId, offerToken, obfuscatedAccountId, onResult)
+          launchBillingFlowInternal(
+            activity = activity,
+            productId = productId,
+            offerToken = offerToken,
+            obfuscatedAccountId = obfuscatedAccountId,
+            retryQueryIfMissing = false,
+            onResult = onResult,
+          )
         } else {
-          onResult("failed", err ?: "Product '$productId' not found in Google Play.")
+          mainHandler.post {
+            onResult("failed", err ?: "Product '$productId' not found in Google Play.")
+          }
         }
       }
       return
@@ -321,7 +424,9 @@ class PlayBillingManager(
           offerToken?.takeIf { it.isNotBlank() }
             ?: details.subscriptionOfferDetails?.firstOrNull()?.offerToken
         if (resolvedOfferToken.isNullOrBlank()) {
-          onResult("failed", "Missing required subscription offerToken for product '$productId'.")
+          mainHandler.post {
+            onResult("failed", "Missing required subscription offerToken for product '$productId'.")
+          }
           return
         }
         productParamsBuilder.setOfferToken(resolvedOfferToken)
@@ -332,87 +437,118 @@ class PlayBillingManager(
           .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
 
       if (!obfuscatedAccountId.isNullOrBlank()) {
-        flowParamsBuilder.setObfuscatedAccountId(obfuscatedAccountId.trim())
+        val sanitizedAccountId = obfuscatedAccountId.trim().take(MAX_OBFUSCATED_ACCOUNT_ID_LENGTH)
+        flowParamsBuilder.setObfuscatedAccountId(sanitizedAccountId)
       }
 
       val result = billingClient.launchBillingFlow(activity, flowParamsBuilder.build())
       if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-        onResult("launched", null)
+        mainHandler.post { onResult("launched", null) }
       } else {
-        onResult("failed", result.debugMessage.ifBlank { "Launch billing error ${result.responseCode}" })
+        val msg = result.debugMessage.ifBlank { "Launch billing error ${result.responseCode}" }
+        mainHandler.post { onResult("failed", msg) }
       }
-    } catch (e: Exception) {
-      Log.e(TAG, "launchBillingFlow exception", e)
-      onResult("failed", e.message ?: "Failed to launch Google Play billing flow.")
+    } catch (t: Throwable) {
+      Log.e(TAG, "launchBillingFlow exception", t)
+      mainHandler.post {
+        onResult("failed", t.message ?: "Failed to launch Google Play billing flow.")
+      }
     }
   }
 
   fun consumePurchase(purchaseToken: String, onResult: (Boolean, String?) -> Unit) {
     if (!isReady()) {
-      onResult(false, "Play Billing is not connected.")
+      mainHandler.post { onResult(false, "Play Billing is not connected.") }
       return
     }
-    val params = ConsumeParams.newBuilder().setPurchaseToken(purchaseToken.trim()).build()
-    billingClient.consumeAsync(params) { result, _ ->
-      val success = result.responseCode == BillingClient.BillingResponseCode.OK
-      val error = if (success) null else result.debugMessage.ifBlank { "Consume error ${result.responseCode}" }
-      mainHandler.post { onResult(success, error) }
+    try {
+      val params = ConsumeParams.newBuilder().setPurchaseToken(purchaseToken.trim()).build()
+      billingClient.consumeAsync(params) { result, _ ->
+        val success = result.responseCode == BillingClient.BillingResponseCode.OK
+        val error = if (success) null else result.debugMessage.ifBlank { "Consume error ${result.responseCode}" }
+        mainHandler.post { onResult(success, error) }
+      }
+    } catch (t: Throwable) {
+      Log.e(TAG, "consumePurchase exception", t)
+      mainHandler.post { onResult(false, t.message ?: "Failed to consume purchase.") }
     }
   }
 
   fun acknowledgePurchase(purchaseToken: String, onResult: (Boolean, String?) -> Unit) {
     if (!isReady()) {
-      onResult(false, "Play Billing is not connected.")
+      mainHandler.post { onResult(false, "Play Billing is not connected.") }
       return
     }
-    val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchaseToken.trim()).build()
-    billingClient.acknowledgePurchase(params) { result ->
-      val success = result.responseCode == BillingClient.BillingResponseCode.OK
-      val error = if (success) null else result.debugMessage.ifBlank { "Acknowledge error ${result.responseCode}" }
-      mainHandler.post { onResult(success, error) }
+    try {
+      val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchaseToken.trim()).build()
+      billingClient.acknowledgePurchase(params) { result ->
+        val success = result.responseCode == BillingClient.BillingResponseCode.OK
+        val error = if (success) null else result.debugMessage.ifBlank { "Acknowledge error ${result.responseCode}" }
+        mainHandler.post { onResult(success, error) }
+      }
+    } catch (t: Throwable) {
+      Log.e(TAG, "acknowledgePurchase exception", t)
+      mainHandler.post { onResult(false, t.message ?: "Failed to acknowledge purchase.") }
     }
   }
 
   fun queryPurchases(onResult: (Boolean, List<BillingPurchaseItem>, String?) -> Unit) {
     if (!isReady()) {
-      onResult(false, emptyList(), "Play Billing is not connected.")
+      mainHandler.post { onResult(false, emptyList(), "Play Billing is not connected.") }
       return
     }
 
-    val inappParams = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
-    billingClient.queryPurchasesAsync(inappParams) { inappResult, inappPurchases ->
-      val subsParams = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()
-      billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
+    fun finish(inappOk: Boolean, subsOk: Boolean, totalPurchases: List<Purchase>) {
+      val items = totalPurchases.map { p ->
+        val pid = p.products.firstOrNull().orEmpty()
+        val verified = BillingSecurity.verifyPurchase(publicKey, p.originalJson, p.signature)
+        BillingPurchaseItem(
+          orderId = p.orderId,
+          productId = pid,
+          purchaseToken = p.purchaseToken,
+          purchaseTime = p.purchaseTime,
+          purchaseState = if (p.purchaseState == Purchase.PurchaseState.PURCHASED) "purchased" else "pending",
+          isAcknowledged = p.isAcknowledged,
+          isAutoRenewing = p.isAutoRenewing,
+          signature = p.signature,
+          originalJson = p.originalJson,
+          signatureVerified = verified,
+        )
+      }
+      val anyOk = inappOk || subsOk
+      val error = if (anyOk) null else "Failed to query purchases."
+      mainHandler.post { onResult(anyOk, items, error) }
+    }
+
+    try {
+      val inappParams = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
+      billingClient.queryPurchasesAsync(inappParams) { inappResult, inappPurchases ->
         val totalPurchases = mutableListOf<Purchase>()
-        if (inappResult.responseCode == BillingClient.BillingResponseCode.OK) {
+        val inappOk = inappResult.responseCode == BillingClient.BillingResponseCode.OK
+        if (inappOk) {
           totalPurchases.addAll(inappPurchases)
         }
-        if (subsResult.responseCode == BillingClient.BillingResponseCode.OK) {
-          totalPurchases.addAll(subsPurchases)
+        if (!isReady()) {
+          finish(inappOk, false, totalPurchases)
+          return@queryPurchasesAsync
         }
-
-        val items = totalPurchases.map { p ->
-          val pid = p.products.firstOrNull().orEmpty()
-          val verified = BillingSecurity.verifyPurchase(publicKey, p.originalJson, p.signature)
-          BillingPurchaseItem(
-            orderId = p.orderId,
-            productId = pid,
-            purchaseToken = p.purchaseToken,
-            purchaseTime = p.purchaseTime,
-            purchaseState = if (p.purchaseState == Purchase.PurchaseState.PURCHASED) "purchased" else "pending",
-            isAcknowledged = p.isAcknowledged,
-            isAutoRenewing = p.isAutoRenewing,
-            signature = p.signature,
-            originalJson = p.originalJson,
-            signatureVerified = verified,
-          )
+        try {
+          val subsParams = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()
+          billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
+            val subsOk = subsResult.responseCode == BillingClient.BillingResponseCode.OK
+            if (subsOk) {
+              totalPurchases.addAll(subsPurchases)
+            }
+            finish(inappOk, subsOk, totalPurchases)
+          }
+        } catch (t: Throwable) {
+          Log.e(TAG, "queryPurchases SUBS exception", t)
+          finish(inappOk, false, totalPurchases)
         }
-
-        val anyOk = inappResult.responseCode == BillingClient.BillingResponseCode.OK ||
-          subsResult.responseCode == BillingClient.BillingResponseCode.OK
-        val error = if (anyOk) null else "Failed to query purchases."
-        mainHandler.post { onResult(anyOk, items, error) }
       }
+    } catch (t: Throwable) {
+      Log.e(TAG, "queryPurchases INAPP exception", t)
+      mainHandler.post { onResult(false, emptyList(), t.message ?: "Failed to query purchases.") }
     }
   }
 
@@ -432,5 +568,6 @@ class PlayBillingManager(
   companion object {
     private const val TAG = "PlayBillingManager"
     private const val MAX_RETRY_ATTEMPTS = 5
+    private const val MAX_OBFUSCATED_ACCOUNT_ID_LENGTH = 64
   }
 }

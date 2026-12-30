@@ -158,4 +158,59 @@ class PlayBillingTest {
       listener.events,
     )
   }
+
+  @Test
+  fun `buildProductDetailsQueryGroups separates INAPP and SUBS so QueryProductDetailsParams build never throws`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+
+    val groups =
+      manager.buildProductDetailsQueryGroups(
+        inappIds = listOf("coin_100", "coin_100", "  ", "hint_10"),
+        subsIds = listOf("pass_monthly", "coin_100", "pass_yearly"),
+      )
+
+    assertEquals(2, groups.size)
+    assertEquals(com.android.billingclient.api.BillingClient.ProductType.INAPP, groups[0].first)
+    assertEquals(2, groups[0].second.size)
+    assertEquals(com.android.billingclient.api.BillingClient.ProductType.SUBS, groups[1].first)
+    assertEquals(3, groups[1].second.size)
+
+    // Verify real Play Billing 8.3.0 builder accepts every batch without throwing
+    // IllegalArgumentException("All products should be of the same product type.")
+    groups.forEach { (_, products) ->
+      val params =
+        com.android.billingclient.api.QueryProductDetailsParams.newBuilder()
+          .setProductList(products)
+          .build()
+      assertTrue(params != null)
+    }
+
+    assertTrue(manager.buildProductDetailsQueryGroups(emptyList(), emptyList()).isEmpty())
+  }
+
+  @Test
+  fun `PlayBillingBridge sanitizes undefined and null productType arguments`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+    val listener = RecordingBillingListener()
+    val bridge = PlayBillingBridge(manager, listener) { null }
+    bridge.updateCurrentUrl("https://auction-quiz.unbone80.workers.dev/shop")
+
+    bridge.queryProductDetails("""["item_a"]""", "undefined")
+    bridge.queryProductDetails("""["item_b"]""", "null")
+    bridge.queryProductDetails("""["item_c"]""", "inapp")
+    bridge.queryProductDetails("""["item_d"]""", "subs")
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertEquals(
+      listOf(
+        "query:item_a:item_a",
+        "query:item_b:item_b",
+        "query:item_c:null",
+        "query:null:item_d",
+      ),
+      listener.events,
+    )
+  }
 }
