@@ -311,20 +311,60 @@ class PlayBillingBridge(
     dispatchScript(script)
   }
 
-  fun dispatchPurchaseResult(status: String, purchase: BillingPurchaseItem?, error: String?) {
-    val qStatus = QuizWebBridge.quoteJsonString(status)
-    val purchaseJson = purchase?.toJsonObject()?.toString() ?: "null"
-    val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
+  internal fun buildPurchaseResultScript(
+    status: String,
+    purchase: BillingPurchaseItem?,
+    error: String?,
+    responseCode: Int? = null,
+    reason: String? = null,
+    purchases: List<BillingPurchaseItem>? = null,
+    productId: String? = null,
+  ): String {
+    val payload =
+      JSONObject().apply {
+        put("status", status)
+        put("purchase", purchase?.toJsonObject() ?: JSONObject.NULL)
+        put("error", error ?: JSONObject.NULL)
+        if (responseCode != null) put("responseCode", responseCode)
+        if (reason != null) put("reason", reason)
+        if (productId != null) put("productId", productId)
+        if (purchases != null) {
+          val array = JSONArray()
+          purchases.forEach { array.put(it.toJsonObject()) }
+          put("purchases", array)
+        }
+      }
+    val payloadJson = payload.toString()
 
-    val script =
-      """
+    return """
       (function() {
-        var payload = { status: $qStatus, purchase: $purchaseJson, error: $errorJson };
+        var payload = $payloadJson;
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-purchase', { detail: payload }));
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'purchase', payload: payload } }));
       })();
-      """.trimIndent()
-    dispatchScript(script)
+    """.trimIndent()
+  }
+
+  fun dispatchPurchaseResult(
+    status: String,
+    purchase: BillingPurchaseItem?,
+    error: String?,
+    responseCode: Int? = null,
+    reason: String? = null,
+    purchases: List<BillingPurchaseItem>? = null,
+    productId: String? = null,
+  ) {
+    dispatchScript(
+      buildPurchaseResultScript(
+        status = status,
+        purchase = purchase,
+        error = error,
+        responseCode = responseCode,
+        reason = reason,
+        purchases = purchases,
+        productId = productId,
+      ),
+    )
   }
 
   fun dispatchConsumeResult(success: Boolean, purchaseToken: String, error: String?) {
@@ -357,22 +397,54 @@ class PlayBillingBridge(
     dispatchScript(script)
   }
 
-  fun dispatchPurchasesList(success: Boolean, purchases: List<BillingPurchaseItem>, error: String?) {
+  internal fun buildPurchasesListScript(
+    success: Boolean,
+    purchases: List<BillingPurchaseItem>,
+    error: String?,
+    reason: String = "query",
+    productId: String? = null,
+    responseCode: Int? = null,
+  ): String {
     val array = JSONArray()
     purchases.forEach { array.put(it.toJsonObject()) }
-    val purchasesJson = array.toString()
-    val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
+    val payload =
+      JSONObject().apply {
+        put("success", success)
+        put("purchases", array)
+        put("error", error ?: JSONObject.NULL)
+        put("reason", reason)
+        if (productId != null) put("productId", productId)
+        if (responseCode != null) put("responseCode", responseCode)
+      }
+    val payloadJson = payload.toString()
 
-    val script =
-      """
+    return """
       (function() {
-        var purchases = $purchasesJson;
-        var payload = { success: $success, purchases: purchases, error: $errorJson };
+        var payload = $payloadJson;
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-purchases', { detail: payload }));
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'purchases', payload: payload } }));
       })();
-      """.trimIndent()
-    dispatchScript(script)
+    """.trimIndent()
+  }
+
+  fun dispatchPurchasesList(
+    success: Boolean,
+    purchases: List<BillingPurchaseItem>,
+    error: String?,
+    reason: String = "query",
+    productId: String? = null,
+    responseCode: Int? = null,
+  ) {
+    dispatchScript(
+      buildPurchasesListScript(
+        success = success,
+        purchases = purchases,
+        error = error,
+        reason = reason,
+        productId = productId,
+        responseCode = responseCode,
+      ),
+    )
   }
 
   companion object {

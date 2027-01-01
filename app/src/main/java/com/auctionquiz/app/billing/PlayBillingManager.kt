@@ -30,6 +30,14 @@ class PlayBillingManager(
   private val context: Context,
   private val onBillingReadyChanged: (Boolean) -> Unit = {},
   private val onPurchaseEvent: (status: String, purchase: BillingPurchaseItem?, error: String?) -> Unit = { _, _, _ -> },
+  private val onItemAlreadyOwned: (
+    productId: String?,
+    responseCode: Int,
+    matchedPurchase: BillingPurchaseItem?,
+    querySuccess: Boolean,
+    purchases: List<BillingPurchaseItem>,
+    error: String?,
+  ) -> Unit = { _, _, _, _, _, _ -> },
 ) : PurchasesUpdatedListener, BillingClientStateListener {
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -37,6 +45,8 @@ class PlayBillingManager(
   private val lastLaunchSelections = ConcurrentHashMap<String, SelectedLaunchOption>()
   private val isConnected = AtomicBoolean(false)
   private val retryCount = AtomicInteger(0)
+  private val alreadyOwnedInFlight = AtomicBoolean(false)
+  @Volatile private var lastAttemptedProductId: String? = null
   private var isConnecting = false
 
   private data class SelectedLaunchOption(
@@ -146,6 +156,8 @@ class PlayBillingManager(
   override fun onPurchasesUpdated(billingResult: BillingResult, purchases: MutableList<Purchase>?) {
     when (billingResult.responseCode) {
       BillingClient.BillingResponseCode.OK -> {
+        lastAttemptedProductId = null
+        alreadyOwnedInFlight.set(false)
         if (purchases.isNullOrEmpty()) {
           Log.i(TAG, "onPurchasesUpdated: OK with empty purchases list.")
           return
@@ -155,17 +167,59 @@ class PlayBillingManager(
         }
       }
       BillingClient.BillingResponseCode.USER_CANCELED -> {
+        lastAttemptedProductId = null
+        alreadyOwnedInFlight.set(false)
         Log.i(TAG, "Purchase canceled by user.")
         mainHandler.post {
           onPurchaseEvent("canceled", null, "User canceled the purchase.")
         }
       }
+      BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+        Log.i(TAG, "ITEM_ALREADY_OWNED received in onPurchasesUpdated. Querying owned purchases on main thread.")
+        handleItemAlreadyOwned(billingResult)
+      }
       else -> {
+        lastAttemptedProductId = null
+        alreadyOwnedInFlight.set(false)
         val errorMessage = billingResult.debugMessage.ifBlank { "Billing error code ${billingResult.responseCode}" }
         Log.w(TAG, "Purchase failed: code=${billingResult.responseCode}, message=$errorMessage")
         mainHandler.post {
           onPurchaseEvent("failed", null, errorMessage)
         }
+      }
+    }
+  }
+
+  internal fun handleItemAlreadyOwned(
+    billingResult: BillingResult,
+    explicitProductId: String? = null,
+  ) {
+    if (!alreadyOwnedInFlight.compareAndSet(false, true)) {
+      Log.d(TAG, "ITEM_ALREADY_OWNED handling already in flight; skipping duplicate query.")
+      return
+    }
+    val targetProductId = explicitProductId?.takeIf { it.isNotBlank() } ?: lastAttemptedProductId
+    val errorMessage = billingResult.debugMessage.ifBlank { "Item already owned." }
+    mainHandler.post {
+      queryPurchases { querySuccess, ownedPurchases, queryError ->
+        alreadyOwnedInFlight.set(false)
+        lastAttemptedProductId = null
+        val matchedPurchase =
+          targetProductId?.let { pid ->
+            ownedPurchases.firstOrNull { it.productId == pid || pid in it.products }
+          } ?: ownedPurchases.firstOrNull()
+        if (targetProductId != null) {
+          lastLaunchSelections.remove(targetProductId)
+        }
+        val finalError = if (querySuccess) errorMessage else (queryError ?: errorMessage)
+        onItemAlreadyOwned(
+          targetProductId,
+          billingResult.responseCode,
+          matchedPurchase,
+          querySuccess,
+          ownedPurchases,
+          finalError,
+        )
       }
     }
   }
@@ -588,16 +642,29 @@ class PlayBillingManager(
         flowParamsBuilder.setObfuscatedAccountId(sanitizedAccountId)
       }
 
+      lastAttemptedProductId = productId
+      alreadyOwnedInFlight.set(false)
       val result = billingClient.launchBillingFlow(activity, flowParamsBuilder.build())
-      if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-        mainHandler.post { onResult("launched", null) }
-      } else {
-        lastLaunchSelections.remove(productId)
-        val msg = result.debugMessage.ifBlank { "Launch billing error ${result.responseCode}" }
-        mainHandler.post { onResult("failed", msg) }
+      when (result.responseCode) {
+        BillingClient.BillingResponseCode.OK -> {
+          mainHandler.post { onResult("launched", null) }
+        }
+        BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+          val msg = result.debugMessage.ifBlank { "Item already owned." }
+          Log.i(TAG, "ITEM_ALREADY_OWNED returned by launchBillingFlow for $productId. Querying owned purchases.")
+          handleItemAlreadyOwned(result, explicitProductId = productId)
+          mainHandler.post { onResult("already_owned", msg) }
+        }
+        else -> {
+          lastLaunchSelections.remove(productId)
+          lastAttemptedProductId = null
+          val msg = result.debugMessage.ifBlank { "Launch billing error ${result.responseCode}" }
+          mainHandler.post { onResult("failed", msg) }
+        }
       }
     } catch (t: Throwable) {
       lastLaunchSelections.remove(productId)
+      lastAttemptedProductId = null
       Log.e(TAG, "launchBillingFlow exception", t)
       mainHandler.post {
         onResult("failed", t.message ?: "Failed to launch Google Play billing flow.")

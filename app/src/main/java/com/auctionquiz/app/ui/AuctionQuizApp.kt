@@ -1,5 +1,7 @@
 package com.auctionquiz.app.ui
 
+import com.auctionquiz.app.BuildConfig
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
@@ -246,7 +248,11 @@ fun AuctionQuizApp(
     }
 
   val requestNotificationPermission: () -> Unit = {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val promptConfig = runCatching<String> { BuildConfig.NOTIFICATION_PERMISSION_PROMPT }.getOrDefault("true")
+    val promptAllowed = promptConfig.isBlank() || promptConfig.toBooleanStrictOrNull() != false
+    if (!promptAllowed) {
+      syncNotificationStateToWeb(true)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       if (QuizNotificationHelper.hasNotificationPermission(context)) {
         syncNotificationStateToWeb(true)
       } else {
@@ -449,6 +455,25 @@ fun AuctionQuizApp(
         },
         onPurchaseEvent = { status, purchase, error ->
           playBillingBridgeRef?.dispatchPurchaseResult(status, purchase, error)
+        },
+        onItemAlreadyOwned = { productId, responseCode, matchedPurchase, querySuccess, purchases, error ->
+          playBillingBridgeRef?.dispatchPurchasesList(
+            success = querySuccess,
+            purchases = purchases,
+            error = if (querySuccess) null else error,
+            reason = "item_already_owned",
+            productId = productId,
+            responseCode = responseCode,
+          )
+          playBillingBridgeRef?.dispatchPurchaseResult(
+            status = "already_owned",
+            purchase = matchedPurchase,
+            error = error,
+            responseCode = responseCode,
+            reason = "item_already_owned",
+            purchases = purchases,
+            productId = productId,
+          )
         },
       )
     }
@@ -1054,7 +1079,12 @@ fun AuctionQuizApp(
             if (billingManager.isReady()) {
               billingManager.queryPurchases { success, purchases, _ ->
                 if (success && purchases.isNotEmpty()) {
-                  playBillingBridgeRef?.dispatchPurchasesList(true, purchases, null)
+                  playBillingBridgeRef?.dispatchPurchasesList(
+                    success = true,
+                    purchases = purchases,
+                    error = null,
+                    reason = "resume_sync",
+                  )
                 }
               }
             }

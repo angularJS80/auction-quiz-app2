@@ -256,4 +256,115 @@ class PlayBillingTest {
       listener.events,
     )
   }
+
+  @Test
+  fun `PlayBillingBridge builds already_owned and purchases sync JSON events`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+    val bridge = PlayBillingBridge(manager, RecordingBillingListener()) { null }
+    val owned =
+      BillingPurchaseItem(
+        orderId = "GPA.9999-0001",
+        productId = "quiz_magnifier",
+        purchaseToken = "tok_owned_1",
+        purchaseTime = 1720000000L,
+        purchaseState = "purchased",
+        isAcknowledged = false,
+        isAutoRenewing = false,
+        signature = "sig",
+        originalJson = """{"orderId":"GPA.9999-0001"}""",
+        signatureVerified = true,
+        products = listOf("quiz_magnifier"),
+        productType = "inapp",
+        purchaseOptionId = "opt_default",
+      )
+
+    val purchaseScript =
+      bridge.buildPurchaseResultScript(
+        status = "already_owned",
+        purchase = owned,
+        error = "Item already owned.",
+        responseCode = com.android.billingclient.api.BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED,
+        reason = "item_already_owned",
+        purchases = listOf(owned),
+        productId = "quiz_magnifier",
+      )
+    assertTrue(purchaseScript.contains("auction-quiz-billing-purchase"))
+    assertTrue(purchaseScript.contains("\"status\":\"already_owned\""))
+    assertTrue(purchaseScript.contains("\"responseCode\":7"))
+    assertTrue(purchaseScript.contains("\"reason\":\"item_already_owned\""))
+    assertTrue(purchaseScript.contains("\"productId\":\"quiz_magnifier\""))
+    assertTrue(purchaseScript.contains("\"purchaseToken\":\"tok_owned_1\""))
+
+    val purchasesScript =
+      bridge.buildPurchasesListScript(
+        success = true,
+        purchases = listOf(owned),
+        error = null,
+        reason = "item_already_owned",
+        productId = "quiz_magnifier",
+        responseCode = com.android.billingclient.api.BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED,
+      )
+    assertTrue(purchasesScript.contains("auction-quiz-billing-purchases"))
+    assertTrue(purchasesScript.contains("\"success\":true"))
+    assertTrue(purchasesScript.contains("\"reason\":\"item_already_owned\""))
+    assertTrue(purchasesScript.contains("\"responseCode\":7"))
+    assertTrue(purchasesScript.contains("\"productId\":\"quiz_magnifier\""))
+    assertTrue(purchasesScript.contains("\"purchases\":["))
+  }
+
+  @Test
+  fun `onPurchasesUpdated ITEM_ALREADY_OWNED runs queryPurchases on main thread and invokes callback`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    var callbackInvoked = false
+    var capturedCode = -1
+    var capturedOnMain = false
+    var capturedQuerySuccess = true
+    var capturedPurchasesCount = -1
+    var capturedError: String? = null
+    var genericPurchaseEventCalled = false
+
+    val manager =
+      PlayBillingManager(
+        context = context,
+        onPurchaseEvent = { _, _, _ -> genericPurchaseEventCalled = true },
+        onItemAlreadyOwned = { _, responseCode, _, querySuccess, purchases, error ->
+          callbackInvoked = true
+          capturedCode = responseCode
+          capturedOnMain = Looper.myLooper() == Looper.getMainLooper()
+          capturedQuerySuccess = querySuccess
+          capturedPurchasesCount = purchases.size
+          capturedError = error
+        },
+      )
+
+    val alreadyOwnedResult =
+      com.android.billingclient.api.BillingResult.newBuilder()
+        .setResponseCode(com.android.billingclient.api.BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
+        .setDebugMessage("Already owned")
+        .build()
+
+    // Simulate duplicate delivery (e.g. launchBillingFlow return + onPurchasesUpdated)
+    var callCount = 0
+    val countingManager =
+      PlayBillingManager(
+        context = context,
+        onItemAlreadyOwned = { _, _, _, _, _, _ -> callCount++ },
+      )
+    countingManager.handleItemAlreadyOwned(alreadyOwnedResult, "quiz_magnifier")
+    countingManager.handleItemAlreadyOwned(alreadyOwnedResult, "quiz_magnifier")
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(1, callCount)
+
+    manager.onPurchasesUpdated(alreadyOwnedResult, null)
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertTrue(callbackInvoked)
+    assertFalse(genericPurchaseEventCalled)
+    assertEquals(com.android.billingclient.api.BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED, capturedCode)
+    assertTrue(capturedOnMain)
+    assertFalse(capturedQuerySuccess)
+    assertEquals(0, capturedPurchasesCount)
+    assertEquals("Play Billing is not connected.", capturedError)
+  }
 }

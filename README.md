@@ -581,14 +581,14 @@ export type AuctionQuizBillingPurchase = {
    - `e.detail`: `{ isReady: boolean }`
 2. **`auction-quiz-billing-products`**: 상품 목록 조회 완료 시 발생
    - `e.detail`: `{ success: boolean, products: AuctionQuizBillingProduct[], error: string | null }`
-3. **`auction-quiz-billing-purchase`**: 결제 창 종료 및 구매 결과 전달 시 발생
-   - `e.detail`: `{ status: 'purchased' | 'pending' | 'canceled' | 'failed', purchase: AuctionQuizBillingPurchase | null, error: string | null }`
+3. **`auction-quiz-billing-purchase`**: 결제 창 종료 및 구매 결과 전달 시 발생 (`ITEM_ALREADY_OWNED` 시 보유 목록 조회 후 전달)
+   - `e.detail`: `{ status: 'purchased' | 'pending' | 'canceled' | 'failed' | 'already_owned', purchase: AuctionQuizBillingPurchase | null, error: string | null, responseCode?: number, reason?: 'item_already_owned', productId?: string, purchases?: AuctionQuizBillingPurchase[] }`
 4. **`auction-quiz-billing-consume`**: 소모성 아이템 소비 완료/실패 시 발생
    - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
 5. **`auction-quiz-billing-acknowledge`**: 승인 완료/실패 시 발생
    - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
-6. **`auction-quiz-billing-purchases`**: 구매 내역 조회 완료 시 발생
-   - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null }`
+6. **`auction-quiz-billing-purchases`**: 구매 내역 조회/동기화/이미 보유 복구 완료 시 발생
+   - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null, reason: 'query' | 'item_already_owned' | 'resume_sync', productId?: string, responseCode?: number }`
 7. **`auction-quiz-billing-event`**: 모든 결제 이벤트를 하나로 수신하는 통합 이벤트
    - `e.detail`: `{ action: 'ready' | 'products' | 'purchase' | 'consume' | 'acknowledge' | 'purchases', payload: any }`
 
@@ -633,11 +633,15 @@ export function useGooglePlayBilling() {
 
     const handlePurchase = async (e: Event) => {
       setPurchasing(false);
-      const { status, purchase, error } = (
+      const { status, purchase, error, purchases } = (
         e as CustomEvent<{
-          status: 'purchased' | 'pending' | 'canceled' | 'failed';
+          status: 'purchased' | 'pending' | 'canceled' | 'failed' | 'already_owned';
           purchase: AuctionQuizBillingPurchase | null;
           error: string | null;
+          responseCode?: number;
+          reason?: 'item_already_owned';
+          productId?: string;
+          purchases?: AuctionQuizBillingPurchase[];
         }>
       ).detail;
 
@@ -648,6 +652,17 @@ export function useGooglePlayBilling() {
           // 소모성 상품(코인/힌트)인 경우 소비 처리 -> 그래야 다음 번 재구매 가능
           window.AuctionQuizBilling?.consumePurchase(purchase.purchaseToken);
           alert('구매가 완료되었습니다!');
+        }
+      } else if (status === 'already_owned') {
+        // 이미 보유 중인 상품: 앱이 queryPurchasesAsync로 조회한 최신 보유 목록으로 동기화
+        const target = purchase ?? purchases?.[0];
+        if (target) {
+          const verified = await verifyPurchaseOnBackend(target);
+          if (verified && target.productType === 'inapp') {
+            window.AuctionQuizBilling?.consumePurchase(target.purchaseToken);
+          } else if (verified && !target.isAcknowledged) {
+            window.AuctionQuizBilling?.acknowledgePurchase(target.purchaseToken);
+          }
         }
       } else if (status === 'canceled') {
         console.log('사용자가 결제를 취소했습니다.');
