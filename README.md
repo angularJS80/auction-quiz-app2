@@ -496,6 +496,9 @@ PLAY_BILLING_SUBS_PRODUCT_IDS=quiz_pass_monthly,quiz_pass_yearly
 # Google Play 라이선스 RSA 공개키 (Play Console -> 수익 창출 설정 -> 라이선스)
 # 선택 사항: 입력 시 클라이언트에서 결제 서명을 1차 검증하며, 비워둘 경우 서버(Worker)에서 검증합니다.
 PLAY_BILLING_PUBLIC_KEY=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...
+
+# 백엔드 API 엔드포인트 기본값 (grant / consume / acknowledge / sync 통신용)
+BACKEND_API_BASE_URL=https://auction-quiz-api.unbone80.workers.dev
 ```
 
 ---
@@ -563,14 +566,19 @@ export type AuctionQuizBillingPurchase = {
 
 | 메서드 | 매개변수 | 설명 |
 | --- | --- | --- |
+| `setAccessToken(accessToken)` | `accessToken` (`Supabase JWT`, `null`/빈 문자열 전달 시 삭제) | **필수**: 웹 로그인 후 Supabase JWT를 안드로이드 메모리에 전달 (`setAuthToken` 별칭 지원) |
+| `clearAccessToken()` | - | 로그아웃 시 안드로이드 메모리의 `accessToken` 삭제 |
+| `hasAccessToken()` | - | 안드로이드 메모리에 `accessToken`이 등록되어 있는지 동기 반환 (`boolean`) |
+| `getBackendEndpoint()` | - | 현재 설정된 백엔드 API 엔드포인트(`BACKEND_API_BASE_URL`) 반환 |
 | `isBillingReady()` | - | Google Play 결제 서비스 연결 완료 여부 동기 반환 (`boolean`) |
-| `getConfiguredProductIds()` | - | 환경변수에 등록된 상품 ID 목록 반환 (`{ inapp: string[], subs: string[], hasPublicKey: boolean }`) |
+| `getConfiguredProductIds()` | - | 환경변수에 등록된 상품 ID·백엔드 엔드포인트·토큰 등록 여부 반환 (`{ inapp, subs, hasPublicKey, backendBaseUrl, hasAccessToken }`) |
 | `getCachedProducts()` | - | 현재 캐시된 상품 상세 목록 반환 (`AuctionQuizBillingProduct[]`) |
 | `queryProductDetails(productIdsJson?, type?)` | 선택 (JSON 배열 문자열, `'inapp' \| 'subs'`) | 상품 정보 조회 요청. 인자 생략 시 환경변수에 등록된 상품 전체 자동 조회 |
 | `purchaseWithOption(productId, purchaseOptionId?, offerToken?, accountId?)` | `productId` (필수), `purchaseOptionId` (구매 옵션 ID), `offerToken`, `accountId` | 구매 옵션 ID와 오퍼 토큰을 명시해 Google Play 결제 호출 |
-| `purchase(productId, offerToken?, accountId?, purchaseOptionId?)` | 1/2/3/4인자 지원 (`inapp`/`subs`를 2번째 인자로 전달하는 호출도 자동 호환) | Google Play 결제 바텀시트 호출 |
-| `consumePurchase(purchaseToken)` | `purchaseToken` (필수) | 소모성 아이템(코인, 힌트 등) 소비 처리 (재구매 가능 상태로 전환) |
-| `acknowledgePurchase(purchaseToken)` | `purchaseToken` (필수) | 비소모성/구독 아이템 구매 승인 처리 |
+| `purchase(productId, offerToken?, accountId?, purchaseOptionId?)` | 1/2/3/4인자 지원 (`inapp`/`subs`를 2번째 인자로 전달하는 호출도 자동 호환) | Google Play 결제 바텀시트 호출 (완료 시 안드로이드가 자동으로 `grant` + `consume/acknowledge` 수행) |
+| `consumePurchase(purchaseToken, productId?, accessToken?)` | `purchaseToken` (필수), `productId`·`accessToken` (선택) | 백엔드 `POST /api/iap/purchases/consume` 호출 및 필요 시 Play SDK 소비 처리 |
+| `acknowledgePurchase(purchaseToken, productId?, productType?, accessToken?)` | `purchaseToken` (필수), `productId`·`productType`·`accessToken` (선택) | 백엔드 `POST /api/iap/purchases/acknowledge` 호출 및 필요 시 Play SDK 승인 처리 |
+| `finalizePurchase(purchaseToken, productId?, productType?, accessToken?)` | `purchaseToken` (필수) 등 (최대 6인자 지원) | 미완료/재시도 결제 건에 대해 안드로이드가 `grant` → `consume/acknowledge` 일괄 후처리 실행 |
 | `queryPurchases()` | - | 현재 유효한 구매 내역 조회 (복원 또는 미소비 확인용) |
 
 ---
@@ -581,12 +589,12 @@ export type AuctionQuizBillingPurchase = {
    - `e.detail`: `{ isReady: boolean }`
 2. **`auction-quiz-billing-products`**: 상품 목록 조회 완료 시 발생
    - `e.detail`: `{ success: boolean, products: AuctionQuizBillingProduct[], error: string | null }`
-3. **`auction-quiz-billing-purchase`**: 결제 창 종료 및 구매 결과 전달 시 발생 (`ITEM_ALREADY_OWNED` 시 보유 목록 조회 후 전달)
-   - `e.detail`: `{ status: 'purchased' | 'pending' | 'canceled' | 'failed' | 'already_owned', purchase: AuctionQuizBillingPurchase | null, error: string | null, responseCode?: number, reason?: 'item_already_owned', productId?: string, purchases?: AuctionQuizBillingPurchase[] }`
+3. **`auction-quiz-billing-purchase`**: 결제 완료/`ITEM_ALREADY_OWNED`/`finalizePurchase` 처리 후 최종 결과 전달 시 발생
+   - `e.detail`: `{ status: 'purchased' | 'pending' | 'canceled' | 'failed' | 'already_owned', purchase: AuctionQuizBillingPurchase | null, error: string | null, backendSynced?: boolean, granted?: boolean, consumed?: boolean, acknowledged?: boolean, alreadyProcessed?: boolean, requiresAccessToken?: boolean, httpStatus?: number, grantResponse?: any, consumeResponse?: any, responseCode?: number, reason?: 'item_already_owned' | 'manual_finalize', productId?: string, purchases?: AuctionQuizBillingPurchase[] }`
 4. **`auction-quiz-billing-consume`**: 소모성 아이템 소비 완료/실패 시 발생
-   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
+   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null, consumed?: boolean, backendSynced?: boolean, requiresAccessToken?: boolean, httpStatus?: number, response?: any }`
 5. **`auction-quiz-billing-acknowledge`**: 승인 완료/실패 시 발생
-   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null }`
+   - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null, acknowledged?: boolean, backendSynced?: boolean, requiresAccessToken?: boolean, httpStatus?: number, response?: any }`
 6. **`auction-quiz-billing-purchases`**: 구매 내역 조회/동기화/이미 보유 복구 완료 시 발생
    - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null, reason: 'query' | 'item_already_owned' | 'resume_sync', productId?: string, responseCode?: number }`
 7. **`auction-quiz-billing-event`**: 모든 결제 이벤트를 하나로 수신하는 통합 이벤트
@@ -594,32 +602,52 @@ export type AuctionQuizBillingPurchase = {
 
 ---
 
-### 5. 프론트엔드 React Hook & 결제 흐름 예제
+### 5. 웹 프론트엔드 변경 가이드 및 React Hook 예제
+
+이제 결제 완료 후 **백엔드 검증·지급(`POST /api/iap/quota/grant`)과 Google Play 소비·확정(`POST /api/iap/purchases/consume`, `POST /api/iap/purchases/acknowledge`)까지 Android 앱에서 일괄 처리**하고 최종 결과를 웹으로 전달합니다.
+
+#### 웹 변경 필수 사항 3가지
+1. **로그인/세션 갱신 시 `accessToken` 전달**:
+   - Supabase 로그인 완료, 세션 복원, 토큰 리프레시 시마다 `window.AuctionQuizBilling?.setAccessToken(session.access_token)`을 호출하세요.
+   - 로그아웃 시에는 `window.AuctionQuizBilling?.clearAccessToken()`을 호출하세요.
+2. **웹의 중복 `grant`/`consumePurchase` 호출 제거 (플래그 분기)**:
+   - `auction-quiz-billing-purchase` 수신 시 `e.detail.backendSynced === true && e.detail.granted === true`이면 Android가 이미 서버 지급과 `consume`/`acknowledge`를 완료한 상태입니다.
+   - 웹에서 `POST /api/iap/quota/grant`나 `consumePurchase()`를 다시 호출하지 말고, `onRefreshQuota()`(이용 횟수 재조회)와 완료 안내 UI만 표시하면 됩니다.
+3. **토큰 누락(`requiresAccessToken`) 및 실패 재시도 처리**:
+   - `e.detail.requiresAccessToken === true`이면 최신 `access_token`을 다시 전달한 뒤 `window.AuctionQuizBilling?.finalizePurchase(purchase.purchaseToken, purchase.productId, purchase.productType)`를 호출해 재처리하세요.
+   - 지급(`granted === true`)은 되었지만 소비/확정만 실패(`!consumed` / `!acknowledged`)한 경우 `window.AuctionQuizBilling?.consumePurchase(token, productId)` 또는 `acknowledgePurchase(token, productId, 'subscription')`로 후속 처리를 재요청할 수 있습니다.
 
 ```tsx
 import { useEffect, useState } from 'react';
 
-export function useGooglePlayBilling() {
+export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota: () => Promise<void>) {
   const [isReady, setIsReady] = useState(() => window.AuctionQuizBilling?.isBillingReady() ?? false);
   const [products, setProducts] = useState<AuctionQuizBillingProduct[]>([]);
   const [purchasing, setPurchasing] = useState(false);
 
+  // 1. 웹 로그인 토큰 변경 시 Android 메모리에 동기화
+  useEffect(() => {
+    if (!window.AuctionQuizBilling) return;
+    if (accessToken) {
+      window.AuctionQuizBilling.setAccessToken?.(accessToken);
+    } else {
+      window.AuctionQuizBilling.clearAccessToken?.();
+    }
+  }, [accessToken]);
+
   useEffect(() => {
     if (!window.AuctionQuizBilling) return;
 
-    // 1. 초기 상태 및 캐시된 상품 확인
     setIsReady(window.AuctionQuizBilling.isBillingReady());
     try {
       const cached = JSON.parse(window.AuctionQuizBilling.getCachedProducts() || '[]');
       if (cached.length > 0) setProducts(cached);
     } catch {}
 
-    // 2. 이벤트 리스너 등록
     const handleReady = (e: Event) => {
       const ready = (e as CustomEvent<{ isReady: boolean }>).detail.isReady;
       setIsReady(ready);
       if (ready) {
-        // 결제 서비스 준비 시 상품 목록 자동 조회
         window.AuctionQuizBilling?.queryProductDetails();
       }
     };
@@ -633,41 +661,54 @@ export function useGooglePlayBilling() {
 
     const handlePurchase = async (e: Event) => {
       setPurchasing(false);
-      const { status, purchase, error, purchases } = (
+      const detail = (
         e as CustomEvent<{
           status: 'purchased' | 'pending' | 'canceled' | 'failed' | 'already_owned';
           purchase: AuctionQuizBillingPurchase | null;
           error: string | null;
-          responseCode?: number;
-          reason?: 'item_already_owned';
-          productId?: string;
+          backendSynced?: boolean;
+          granted?: boolean;
+          consumed?: boolean;
+          acknowledged?: boolean;
+          requiresAccessToken?: boolean;
+          grantResponse?: any;
           purchases?: AuctionQuizBillingPurchase[];
         }>
       ).detail;
 
-      if (status === 'purchased' && purchase) {
-        // [중요] 서버에 영수증 검증 요청
-        const verified = await verifyPurchaseOnBackend(purchase);
-        if (verified) {
-          // 소모성 상품(코인/힌트)인 경우 소비 처리 -> 그래야 다음 번 재구매 가능
-          window.AuctionQuizBilling?.consumePurchase(purchase.purchaseToken);
-          alert('구매가 완료되었습니다!');
+      if (detail.status === 'purchased' || detail.status === 'already_owned') {
+        const target = detail.purchase ?? detail.purchases?.[0];
+
+        // Case A: Android가 grant + consume/acknowledge까지 모두 완료한 경우
+        if (detail.backendSynced && detail.granted) {
+          await onRefreshQuota();
+          alert('구매 및 지급이 완료되었습니다!');
+          return;
         }
-      } else if (status === 'already_owned') {
-        // 이미 보유 중인 상품: 앱이 queryPurchasesAsync로 조회한 최신 보유 목록으로 동기화
-        const target = purchase ?? purchases?.[0];
-        if (target) {
-          const verified = await verifyPurchaseOnBackend(target);
-          if (verified && target.productType === 'inapp') {
-            window.AuctionQuizBilling?.consumePurchase(target.purchaseToken);
-          } else if (verified && !target.isAcknowledged) {
-            window.AuctionQuizBilling?.acknowledgePurchase(target.purchaseToken);
-          }
+
+        // Case B: accessToken 누락/만료로 백엔드 검증이 보류된 경우
+        if (detail.requiresAccessToken && target && accessToken) {
+          window.AuctionQuizBilling?.setAccessToken?.(accessToken);
+          window.AuctionQuizBilling?.finalizePurchase?.(
+            target.purchaseToken,
+            target.productId,
+            target.productType ?? 'inapp',
+          );
+          return;
         }
-      } else if (status === 'canceled') {
+
+        // Case C: 구버전 앱(안드로이드 미처리) 하위 호환 또는 부분 실패
+        if (target && !detail.granted) {
+          // 필요 시 기존 웹 grant 로직 폴백
+        } else if (target && detail.granted && target.productType === 'inapp' && !detail.consumed) {
+          window.AuctionQuizBilling?.consumePurchase(target.purchaseToken, target.productId);
+        } else if (target && detail.granted && target.productType === 'subs' && !detail.acknowledged) {
+          window.AuctionQuizBilling?.acknowledgePurchase(target.purchaseToken, target.productId, 'subscription');
+        }
+      } else if (detail.status === 'canceled') {
         console.log('사용자가 결제를 취소했습니다.');
-      } else {
-        alert(`결제 오류: ${error || '결제에 실패했습니다.'}`);
+      } else if (detail.status === 'failed') {
+        alert(`결제 오류: ${detail.error || '결제에 실패했습니다.'}`);
       }
     };
 
@@ -680,16 +721,19 @@ export function useGooglePlayBilling() {
       window.removeEventListener('auction-quiz-billing-products', handleProducts);
       window.removeEventListener('auction-quiz-billing-purchase', handlePurchase);
     };
-  }, []);
+  }, [accessToken, onRefreshQuota]);
 
-  const buyProduct = (productId: string) => {
+  const buyProduct = (productId: string, purchaseOptionId?: string, offerToken?: string) => {
     setPurchasing(true);
-    window.AuctionQuizBilling?.purchase(productId);
+    if (purchaseOptionId) {
+      window.AuctionQuizBilling?.purchaseWithOption(productId, purchaseOptionId, offerToken);
+    } else {
+      window.AuctionQuizBilling?.purchase(productId, offerToken);
+    }
   };
 
   return { isReady, products, purchasing, buyProduct };
 }
-```
 ```
 
 ### 8. 출시 전 체크리스트

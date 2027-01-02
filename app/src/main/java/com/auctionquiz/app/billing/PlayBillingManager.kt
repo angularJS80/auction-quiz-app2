@@ -19,12 +19,16 @@ import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 
 /**
  * Manages Google Play BillingClient lifecycle, product queries, purchase flows,
- * consumption, and acknowledgment.
+ * consumption, acknowledgment, and backend IAP API synchronization.
  */
 class PlayBillingManager(
   private val context: Context,
@@ -38,6 +42,18 @@ class PlayBillingManager(
     purchases: List<BillingPurchaseItem>,
     error: String?,
   ) -> Unit = { _, _, _, _, _, _ -> },
+  internal val backendClient: PlayBillingBackendClient = PlayBillingBackendClient(),
+  private val backendExecutor: Executor = Executors.newCachedThreadPool(),
+  private val onPurchaseFinalized: ((BillingFinalizationResult) -> Unit)? = null,
+  private val onAlreadyOwnedFinalized: ((
+    productId: String?,
+    responseCode: Int,
+    matchedPurchase: BillingPurchaseItem?,
+    querySuccess: Boolean,
+    purchases: List<BillingPurchaseItem>,
+    finalization: BillingFinalizationResult?,
+    error: String?,
+  ) -> Unit)? = null,
 ) : PurchasesUpdatedListener, BillingClientStateListener {
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -48,6 +64,16 @@ class PlayBillingManager(
   private val alreadyOwnedInFlight = AtomicBoolean(false)
   @Volatile private var lastAttemptedProductId: String? = null
   private var isConnecting = false
+
+  fun setAccessToken(token: String?) {
+    backendClient.setAccessToken(token)
+  }
+
+  fun clearAccessToken() {
+    backendClient.clearAccessToken()
+  }
+
+  fun hasAccessToken(): Boolean = backendClient.hasAccessToken()
 
   private data class SelectedLaunchOption(
     val productType: String,
@@ -212,26 +238,92 @@ class PlayBillingManager(
           lastLaunchSelections.remove(targetProductId)
         }
         val finalError = if (querySuccess) errorMessage else (queryError ?: errorMessage)
-        onItemAlreadyOwned(
-          targetProductId,
-          billingResult.responseCode,
-          matchedPurchase,
-          querySuccess,
-          ownedPurchases,
-          finalError,
-        )
+        val finalizer = onAlreadyOwnedFinalized
+        if (finalizer != null) {
+          if (matchedPurchase != null && matchedPurchase.purchaseState == "purchased") {
+            finalizePurchaseWithBackendAndPlay(
+              item = matchedPurchase,
+              status = "already_owned",
+              reason = "item_already_owned",
+              overrideAccessToken = null,
+            ) { finalResult ->
+              finalizer(
+                targetProductId,
+                billingResult.responseCode,
+                finalResult.purchase,
+                querySuccess,
+                ownedPurchases,
+                finalResult,
+                finalResult.error ?: finalError,
+              )
+            }
+          } else {
+            finalizer(
+              targetProductId,
+              billingResult.responseCode,
+              matchedPurchase,
+              querySuccess,
+              ownedPurchases,
+              null,
+              finalError,
+            )
+          }
+        } else {
+          onItemAlreadyOwned(
+            targetProductId,
+            billingResult.responseCode,
+            matchedPurchase,
+            querySuccess,
+            ownedPurchases,
+            finalError,
+          )
+        }
       }
     }
   }
 
   private fun handlePurchasedItem(purchase: Purchase) {
     val item = buildPurchaseItem(purchase, fallbackProductType = null)
-    mainHandler.post {
-      onPurchaseEvent(
-        item.purchaseState,
-        item,
-        if (!item.signatureVerified) "Signature verification failed" else null,
-      )
+    val finalizer = onPurchaseFinalized
+    if (finalizer == null) {
+      mainHandler.post {
+        onPurchaseEvent(
+          item.purchaseState,
+          item,
+          if (!item.signatureVerified) "Signature verification failed" else null,
+        )
+      }
+      return
+    }
+
+    if (item.purchaseState != "purchased") {
+      val errorMsg = if (!item.signatureVerified) "Signature verification failed" else null
+      mainHandler.post {
+        finalizer(
+          BillingFinalizationResult(
+            status = item.purchaseState,
+            purchase = item,
+            backendSynced = false,
+            granted = false,
+            consumed = false,
+            acknowledged = item.isAcknowledged,
+            alreadyProcessed = false,
+            requiresAccessToken = false,
+            httpStatus = null,
+            error = errorMsg,
+          ),
+        )
+      }
+      return
+    }
+
+    finalizePurchaseWithBackendAndPlay(
+      item = item,
+      status = item.purchaseState,
+      reason = null,
+      overrideAccessToken = null,
+    ) { finalResult ->
+      finalizer(finalResult)
     }
   }
 
@@ -672,6 +764,561 @@ class PlayBillingManager(
     }
   }
 
+  fun finalizePurchaseByToken(
+    purchaseToken: String,
+    productId: String? = null,
+    productType: String? = null,
+    orderId: String? = null,
+    reason: String? = "manual_finalize",
+    overrideAccessToken: String? = null,
+    onResult: (BillingFinalizationResult) -> Unit,
+  ) {
+    val cleanToken = purchaseToken.trim()
+    val normalizedType = normalizeProductType(productType)
+    val item =
+      BillingPurchaseItem(
+        orderId = orderId?.trim()?.takeIf { it.isNotEmpty() },
+        productId = productId?.trim().orEmpty(),
+        purchaseToken = cleanToken,
+        purchaseTime = 0L,
+        purchaseState = "purchased",
+        isAcknowledged = false,
+        isAutoRenewing = normalizedType == "subs",
+        signature = null,
+        originalJson = null,
+        signatureVerified = true,
+        products = listOfNotNull(productId?.trim()?.takeIf { it.isNotEmpty() }),
+        productType = normalizedType,
+      )
+    finalizePurchaseWithBackendAndPlay(
+      item = item,
+      status = "purchased",
+      reason = reason,
+      overrideAccessToken = overrideAccessToken,
+      onResult = onResult,
+    )
+  }
+
+  internal fun finalizePurchaseWithBackendAndPlay(
+    item: BillingPurchaseItem,
+    status: String,
+    reason: String?,
+    overrideAccessToken: String?,
+    onResult: (BillingFinalizationResult) -> Unit,
+  ) {
+    if (!item.signatureVerified && publicKey.isNotBlank()) {
+      mainHandler.post {
+        onResult(
+          BillingFinalizationResult(
+            status = status,
+            purchase = item,
+            backendSynced = false,
+            granted = false,
+            consumed = false,
+            acknowledged = item.isAcknowledged,
+            alreadyProcessed = false,
+            requiresAccessToken = false,
+            httpStatus = null,
+            error = "Signature verification failed",
+            reason = reason,
+          ),
+        )
+      }
+      return
+    }
+
+    val effectiveToken = PlayBillingBackendClient.sanitizeAccessToken(overrideAccessToken) ?: backendClient.getAccessTokenOrNull()
+    if (effectiveToken.isNullOrBlank()) {
+      mainHandler.post {
+        onResult(
+          BillingFinalizationResult(
+            status = status,
+            purchase = item,
+            backendSynced = false,
+            granted = false,
+            consumed = false,
+            acknowledged = item.isAcknowledged,
+            alreadyProcessed = false,
+            requiresAccessToken = true,
+            httpStatus = null,
+            error = "로그인이 필요합니다. 웹에서 accessToken을 전달해 주세요.",
+            reason = reason,
+          ),
+        )
+      }
+      return
+    }
+
+    backendExecutor.execute {
+      val sku = item.productId.trim().takeIf { it.isNotEmpty() }
+      val grantRes =
+        backendClient.grantQuota(
+          purchaseToken = item.purchaseToken,
+          sku = sku,
+          productId = sku,
+          productType = item.productType,
+          orderId = item.orderId,
+          reason = reason,
+          source = "android_app",
+          overrideAccessToken = effectiveToken,
+        )
+
+      if (!grantRes.ok) {
+        mainHandler.post {
+          onResult(
+            BillingFinalizationResult(
+              status = status,
+              purchase = item,
+              backendSynced = false,
+              granted = false,
+              consumed = false,
+              acknowledged = item.isAcknowledged,
+              alreadyProcessed = grantRes.alreadyProcessed,
+              requiresAccessToken = grantRes.requiresAccessToken,
+              httpStatus = grantRes.httpStatus,
+              error = grantRes.error,
+              grantResponse = grantRes.rawJson,
+              reason = reason,
+            ),
+          )
+        }
+        return@execute
+      }
+
+      val resolvedBackendType =
+        grantRes.rawJson?.optString("productType")?.trim()?.takeIf { it.isNotEmpty() }
+          ?: item.productType
+      val isSubscription =
+        resolvedBackendType.equals("subs", ignoreCase = true) ||
+          resolvedBackendType.equals("subscription", ignoreCase = true)
+
+      if (isSubscription) {
+        if (grantRes.isAcknowledged && !grantRes.playFinalizeFailed) {
+          mainHandler.post {
+            onResult(
+              BillingFinalizationResult(
+                status = status,
+                purchase = item.copy(isAcknowledged = true),
+                backendSynced = true,
+                granted = true,
+                consumed = false,
+                acknowledged = true,
+                alreadyProcessed = grantRes.alreadyProcessed,
+                requiresAccessToken = false,
+                httpStatus = grantRes.httpStatus,
+                error = null,
+                grantResponse = grantRes.rawJson,
+                reason = reason,
+              ),
+            )
+          }
+          return@execute
+        }
+
+        val ackRes =
+          backendClient.acknowledgePurchase(
+            purchaseToken = item.purchaseToken,
+            sku = sku,
+            productId = sku,
+            productType = "subscription",
+            overrideAccessToken = effectiveToken,
+          )
+
+        if (ackRes.ok && ackRes.isAcknowledged) {
+          mainHandler.post {
+            onResult(
+              BillingFinalizationResult(
+                status = status,
+                purchase = item.copy(isAcknowledged = true),
+                backendSynced = true,
+                granted = true,
+                consumed = false,
+                acknowledged = true,
+                alreadyProcessed = grantRes.alreadyProcessed,
+                requiresAccessToken = false,
+                httpStatus = ackRes.httpStatus,
+                error = null,
+                grantResponse = grantRes.rawJson,
+                consumeResponse = ackRes.rawJson,
+                reason = reason,
+              ),
+            )
+          }
+          return@execute
+        }
+
+        mainHandler.post {
+          if (isReady()) {
+            acknowledgePurchase(item.purchaseToken) { sdkSuccess, sdkError ->
+              if (sdkSuccess) {
+                backendExecutor.execute {
+                  val synced =
+                    backendClient.acknowledgePurchase(
+                      purchaseToken = item.purchaseToken,
+                      sku = sku,
+                      productId = sku,
+                      productType = "subscription",
+                      overrideAccessToken = effectiveToken,
+                    )
+                  mainHandler.post {
+                    onResult(
+                      BillingFinalizationResult(
+                        status = status,
+                        purchase = item.copy(isAcknowledged = true),
+                        backendSynced = synced.ok,
+                        granted = true,
+                        consumed = false,
+                        acknowledged = true,
+                        alreadyProcessed = grantRes.alreadyProcessed,
+                        requiresAccessToken = synced.requiresAccessToken,
+                        httpStatus = synced.httpStatus,
+                        error = if (synced.ok) null else synced.error,
+                        grantResponse = grantRes.rawJson,
+                        consumeResponse = synced.rawJson ?: ackRes.rawJson,
+                        reason = reason,
+                      ),
+                    )
+                  }
+                }
+              } else {
+                onResult(
+                  BillingFinalizationResult(
+                    status = status,
+                    purchase = item,
+                    backendSynced = false,
+                    granted = true,
+                    consumed = false,
+                    acknowledged = false,
+                    alreadyProcessed = grantRes.alreadyProcessed,
+                    requiresAccessToken = ackRes.requiresAccessToken,
+                    httpStatus = ackRes.httpStatus,
+                    error = ackRes.error ?: sdkError,
+                    grantResponse = grantRes.rawJson,
+                    consumeResponse = ackRes.rawJson,
+                    reason = reason,
+                  ),
+                )
+              }
+            }
+          } else {
+            onResult(
+              BillingFinalizationResult(
+                status = status,
+                purchase = item,
+                backendSynced = false,
+                granted = true,
+                consumed = false,
+                acknowledged = false,
+                alreadyProcessed = grantRes.alreadyProcessed,
+                requiresAccessToken = ackRes.requiresAccessToken,
+                httpStatus = ackRes.httpStatus,
+                error = ackRes.error,
+                grantResponse = grantRes.rawJson,
+                consumeResponse = ackRes.rawJson,
+                reason = reason,
+              ),
+            )
+          }
+        }
+        return@execute
+      }
+
+      // One-time product (inapp): ensure Google Play consumption is finalized
+      if (grantRes.isConsumed && !grantRes.playFinalizeFailed) {
+        mainHandler.post {
+          onResult(
+            BillingFinalizationResult(
+              status = status,
+              purchase = item.copy(isAcknowledged = true),
+              backendSynced = true,
+              granted = true,
+              consumed = true,
+              acknowledged = true,
+              alreadyProcessed = grantRes.alreadyProcessed,
+              requiresAccessToken = false,
+              httpStatus = grantRes.httpStatus,
+              error = null,
+              grantResponse = grantRes.rawJson,
+              reason = reason,
+            ),
+          )
+        }
+        return@execute
+      }
+
+      val consumeRes =
+        backendClient.consumePurchase(
+          purchaseToken = item.purchaseToken,
+          sku = sku,
+          productId = sku,
+          overrideAccessToken = effectiveToken,
+        )
+
+      if (consumeRes.ok && consumeRes.isConsumed) {
+        mainHandler.post {
+          onResult(
+            BillingFinalizationResult(
+              status = status,
+              purchase = item.copy(isAcknowledged = true),
+              backendSynced = true,
+              granted = true,
+              consumed = true,
+              acknowledged = true,
+              alreadyProcessed = grantRes.alreadyProcessed,
+              requiresAccessToken = false,
+              httpStatus = consumeRes.httpStatus,
+              error = null,
+              grantResponse = grantRes.rawJson,
+              consumeResponse = consumeRes.rawJson,
+              reason = reason,
+            ),
+          )
+        }
+        return@execute
+      }
+
+      mainHandler.post {
+        if (isReady()) {
+          consumePurchase(item.purchaseToken) { sdkSuccess, sdkError ->
+            if (sdkSuccess) {
+              backendExecutor.execute {
+                val synced =
+                  backendClient.consumePurchase(
+                    purchaseToken = item.purchaseToken,
+                    sku = sku,
+                    productId = sku,
+                    overrideAccessToken = effectiveToken,
+                  )
+                mainHandler.post {
+                  onResult(
+                    BillingFinalizationResult(
+                      status = status,
+                      purchase = item.copy(isAcknowledged = true),
+                      backendSynced = synced.ok,
+                      granted = true,
+                      consumed = true,
+                      acknowledged = true,
+                      alreadyProcessed = grantRes.alreadyProcessed,
+                      requiresAccessToken = synced.requiresAccessToken,
+                      httpStatus = synced.httpStatus,
+                      error = if (synced.ok) null else synced.error,
+                      grantResponse = grantRes.rawJson,
+                      consumeResponse = synced.rawJson ?: consumeRes.rawJson,
+                      reason = reason,
+                    ),
+                  )
+                }
+              }
+            } else {
+              onResult(
+                BillingFinalizationResult(
+                  status = status,
+                  purchase = item,
+                  backendSynced = false,
+                  granted = true,
+                  consumed = false,
+                  acknowledged = item.isAcknowledged,
+                  alreadyProcessed = grantRes.alreadyProcessed,
+                  requiresAccessToken = consumeRes.requiresAccessToken,
+                  httpStatus = consumeRes.httpStatus,
+                  error = consumeRes.error ?: sdkError,
+                  grantResponse = grantRes.rawJson,
+                  consumeResponse = consumeRes.rawJson,
+                  reason = reason,
+                ),
+              )
+            }
+          }
+        } else {
+          onResult(
+            BillingFinalizationResult(
+              status = status,
+              purchase = item,
+              backendSynced = false,
+              granted = true,
+              consumed = false,
+              acknowledged = item.isAcknowledged,
+              alreadyProcessed = grantRes.alreadyProcessed,
+              requiresAccessToken = consumeRes.requiresAccessToken,
+              httpStatus = consumeRes.httpStatus,
+              error = consumeRes.error,
+              grantResponse = grantRes.rawJson,
+              consumeResponse = consumeRes.rawJson,
+              reason = reason,
+            ),
+          )
+        }
+      }
+    }
+  }
+
+  fun consumePurchaseWithBackend(
+    purchaseToken: String,
+    productId: String? = null,
+    overrideAccessToken: String? = null,
+    onResult: (
+      success: Boolean,
+      consumed: Boolean,
+      backendSynced: Boolean,
+      requiresAccessToken: Boolean,
+      httpStatus: Int?,
+      response: JSONObject?,
+      error: String?,
+    ) -> Unit,
+  ) {
+    val cleanToken = purchaseToken.trim()
+    val effectiveToken = PlayBillingBackendClient.sanitizeAccessToken(overrideAccessToken) ?: backendClient.getAccessTokenOrNull()
+    if (effectiveToken.isNullOrBlank()) {
+      mainHandler.post {
+        onResult(false, false, false, true, null, null, "로그인이 필요합니다. 웹에서 accessToken을 전달해 주세요.")
+      }
+      return
+    }
+
+    backendExecutor.execute {
+      val sku = productId?.trim()?.takeIf { it.isNotEmpty() }
+      val res =
+        backendClient.consumePurchase(
+          purchaseToken = cleanToken,
+          sku = sku,
+          productId = sku,
+          overrideAccessToken = effectiveToken,
+        )
+
+      if (res.ok && res.isConsumed) {
+        mainHandler.post {
+          onResult(true, true, true, false, res.httpStatus, res.rawJson, null)
+        }
+        return@execute
+      }
+
+      if (res.requiresAccessToken || !res.ok) {
+        mainHandler.post {
+          onResult(false, false, false, res.requiresAccessToken, res.httpStatus, res.rawJson, res.error)
+        }
+        return@execute
+      }
+
+      mainHandler.post {
+        if (isReady()) {
+          consumePurchase(cleanToken) { sdkSuccess, sdkError ->
+            if (sdkSuccess) {
+              backendExecutor.execute {
+                val synced =
+                  backendClient.consumePurchase(
+                    purchaseToken = cleanToken,
+                    sku = sku,
+                    productId = sku,
+                    overrideAccessToken = effectiveToken,
+                  )
+                mainHandler.post {
+                  onResult(
+                    synced.ok || sdkSuccess,
+                    true,
+                    synced.ok,
+                    synced.requiresAccessToken,
+                    synced.httpStatus,
+                    synced.rawJson ?: res.rawJson,
+                    if (synced.ok) null else synced.error,
+                  )
+                }
+              }
+            } else {
+              onResult(false, false, false, false, res.httpStatus, res.rawJson, sdkError ?: res.error)
+            }
+          }
+        } else {
+          onResult(false, false, false, false, res.httpStatus, res.rawJson, res.error ?: "Play Billing is not connected.")
+        }
+      }
+    }
+  }
+
+  fun acknowledgePurchaseWithBackend(
+    purchaseToken: String,
+    productId: String? = null,
+    productType: String? = null,
+    overrideAccessToken: String? = null,
+    onResult: (
+      success: Boolean,
+      acknowledged: Boolean,
+      backendSynced: Boolean,
+      requiresAccessToken: Boolean,
+      httpStatus: Int?,
+      response: JSONObject?,
+      error: String?,
+    ) -> Unit,
+  ) {
+    val cleanToken = purchaseToken.trim()
+    val effectiveToken = PlayBillingBackendClient.sanitizeAccessToken(overrideAccessToken) ?: backendClient.getAccessTokenOrNull()
+    if (effectiveToken.isNullOrBlank()) {
+      mainHandler.post {
+        onResult(false, false, false, true, null, null, "로그인이 필요합니다. 웹에서 accessToken을 전달해 주세요.")
+      }
+      return
+    }
+
+    backendExecutor.execute {
+      val sku = productId?.trim()?.takeIf { it.isNotEmpty() }
+      val res =
+        backendClient.acknowledgePurchase(
+          purchaseToken = cleanToken,
+          sku = sku,
+          productId = sku,
+          productType = productType,
+          overrideAccessToken = effectiveToken,
+        )
+
+      if (res.ok && res.isAcknowledged) {
+        mainHandler.post {
+          onResult(true, true, true, false, res.httpStatus, res.rawJson, null)
+        }
+        return@execute
+      }
+
+      if (res.requiresAccessToken || !res.ok) {
+        mainHandler.post {
+          onResult(false, false, false, res.requiresAccessToken, res.httpStatus, res.rawJson, res.error)
+        }
+        return@execute
+      }
+
+      mainHandler.post {
+        if (isReady()) {
+          acknowledgePurchase(cleanToken) { sdkSuccess, sdkError ->
+            if (sdkSuccess) {
+              backendExecutor.execute {
+                val synced =
+                  backendClient.acknowledgePurchase(
+                    purchaseToken = cleanToken,
+                    sku = sku,
+                    productId = sku,
+                    productType = productType,
+                    overrideAccessToken = effectiveToken,
+                  )
+                mainHandler.post {
+                  onResult(
+                    synced.ok || sdkSuccess,
+                    true,
+                    synced.ok,
+                    synced.requiresAccessToken,
+                    synced.httpStatus,
+                    synced.rawJson ?: res.rawJson,
+                    if (synced.ok) null else synced.error,
+                  )
+                }
+              }
+            } else {
+              onResult(false, false, false, false, res.httpStatus, res.rawJson, sdkError ?: res.error)
+            }
+          }
+        } else {
+          onResult(false, false, false, false, res.httpStatus, res.rawJson, res.error ?: "Play Billing is not connected.")
+        }
+      }
+    }
+  }
+
   fun consumePurchase(purchaseToken: String, onResult: (Boolean, String?) -> Unit) {
     if (!isReady()) {
       mainHandler.post { onResult(false, "Play Billing is not connected.") }
@@ -680,7 +1327,9 @@ class PlayBillingManager(
     try {
       val params = ConsumeParams.newBuilder().setPurchaseToken(purchaseToken.trim()).build()
       billingClient.consumeAsync(params) { result, _ ->
-        val success = result.responseCode == BillingClient.BillingResponseCode.OK
+        val success =
+          result.responseCode == BillingClient.BillingResponseCode.OK ||
+            result.responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED
         val error = if (success) null else result.debugMessage.ifBlank { "Consume error ${result.responseCode}" }
         mainHandler.post { onResult(success, error) }
       }
@@ -762,6 +1411,10 @@ class PlayBillingManager(
       if (billingClient.isReady) {
         billingClient.endConnection()
       }
+    } catch (_: Throwable) {
+    }
+    try {
+      (backendExecutor as? ExecutorService)?.shutdownNow()
     } catch (_: Throwable) {
     }
   }

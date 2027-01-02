@@ -19,8 +19,21 @@ interface BillingActionListener {
     obfuscatedAccountId: String?,
   )
   fun onQueryProductDetails(customInappIds: List<String>?, customSubsIds: List<String>?)
-  fun onConsumePurchase(purchaseToken: String)
-  fun onAcknowledgePurchase(purchaseToken: String)
+  fun onConsumePurchase(purchaseToken: String, productId: String? = null, accessToken: String? = null)
+  fun onAcknowledgePurchase(
+    purchaseToken: String,
+    productId: String? = null,
+    productType: String? = null,
+    accessToken: String? = null,
+  )
+  fun onFinalizePurchase(
+    purchaseToken: String,
+    productId: String? = null,
+    productType: String? = null,
+    orderId: String? = null,
+    reason: String? = null,
+    accessToken: String? = null,
+  ) {}
   fun onQueryPurchases()
 }
 
@@ -38,6 +51,35 @@ class PlayBillingBridge(
   }
 
   @JavascriptInterface
+  fun setAccessToken(accessToken: String?) {
+    if (!currentOriginAllowed) return
+    billingManager.setAccessToken(accessToken)
+  }
+
+  @JavascriptInterface
+  fun setAuthToken(accessToken: String?) {
+    setAccessToken(accessToken)
+  }
+
+  @JavascriptInterface
+  fun clearAccessToken() {
+    if (!currentOriginAllowed) return
+    billingManager.clearAccessToken()
+  }
+
+  @JavascriptInterface
+  fun hasAccessToken(): Boolean {
+    if (!currentOriginAllowed) return false
+    return billingManager.hasAccessToken()
+  }
+
+  @JavascriptInterface
+  fun getBackendEndpoint(): String {
+    if (!currentOriginAllowed) return ""
+    return billingManager.backendClient.baseUrl
+  }
+
+  @JavascriptInterface
   fun isBillingReady(): Boolean {
     if (!currentOriginAllowed) return false
     return billingManager.isReady()
@@ -50,6 +92,8 @@ class PlayBillingBridge(
       put("inapp", JSONArray(billingManager.inappProductIds))
       put("subs", JSONArray(billingManager.subsProductIds))
       put("hasPublicKey", billingManager.publicKey.isNotBlank())
+      put("backendBaseUrl", billingManager.backendClient.baseUrl)
+      put("hasAccessToken", billingManager.hasAccessToken())
     }.toString()
   }
 
@@ -231,24 +275,115 @@ class PlayBillingBridge(
 
   @JavascriptInterface
   fun consumePurchase(purchaseToken: String) {
+    consumePurchase(purchaseToken, null, null)
+  }
+
+  @JavascriptInterface
+  fun consumePurchase(purchaseToken: String, productId: String?) {
+    consumePurchase(purchaseToken, productId, null)
+  }
+
+  @JavascriptInterface
+  fun consumePurchase(purchaseToken: String, productId: String?, accessToken: String?) {
     if (!currentOriginAllowed) return
     val cleanToken = sanitizeArg(purchaseToken)
     if (cleanToken.isEmpty()) return
+    val cleanPid = sanitizeArg(productId).takeIf { it.isNotEmpty() }
+    val cleanAuth = sanitizeArg(accessToken).takeIf { it.isNotEmpty() }
     mainHandler.post {
       if (currentOriginAllowed) {
-        billingActionListener.onConsumePurchase(cleanToken)
+        billingActionListener.onConsumePurchase(cleanToken, cleanPid, cleanAuth)
       }
     }
   }
 
   @JavascriptInterface
   fun acknowledgePurchase(purchaseToken: String) {
+    acknowledgePurchase(purchaseToken, null, null, null)
+  }
+
+  @JavascriptInterface
+  fun acknowledgePurchase(purchaseToken: String, productId: String?) {
+    acknowledgePurchase(purchaseToken, productId, null, null)
+  }
+
+  @JavascriptInterface
+  fun acknowledgePurchase(purchaseToken: String, productId: String?, productType: String?) {
+    acknowledgePurchase(purchaseToken, productId, productType, null)
+  }
+
+  @JavascriptInterface
+  fun acknowledgePurchase(
+    purchaseToken: String,
+    productId: String?,
+    productType: String?,
+    accessToken: String?,
+  ) {
     if (!currentOriginAllowed) return
     val cleanToken = sanitizeArg(purchaseToken)
     if (cleanToken.isEmpty()) return
+    val cleanPid = sanitizeArg(productId).takeIf { it.isNotEmpty() }
+    val cleanType = normalizeProductType(sanitizeArg(productType))
+    val cleanAuth = sanitizeArg(accessToken).takeIf { it.isNotEmpty() }
     mainHandler.post {
       if (currentOriginAllowed) {
-        billingActionListener.onAcknowledgePurchase(cleanToken)
+        billingActionListener.onAcknowledgePurchase(cleanToken, cleanPid, cleanType, cleanAuth)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun finalizePurchase(purchaseToken: String) {
+    finalizePurchase(purchaseToken, null, null, null, null, null)
+  }
+
+  @JavascriptInterface
+  fun finalizePurchase(purchaseToken: String, productId: String?) {
+    finalizePurchase(purchaseToken, productId, null, null, null, null)
+  }
+
+  @JavascriptInterface
+  fun finalizePurchase(purchaseToken: String, productId: String?, productType: String?) {
+    finalizePurchase(purchaseToken, productId, productType, null, null, null)
+  }
+
+  @JavascriptInterface
+  fun finalizePurchase(
+    purchaseToken: String,
+    productId: String?,
+    productType: String?,
+    accessToken: String?,
+  ) {
+    finalizePurchase(purchaseToken, productId, productType, null, null, accessToken)
+  }
+
+  @JavascriptInterface
+  fun finalizePurchase(
+    purchaseToken: String,
+    productId: String?,
+    productType: String?,
+    orderId: String?,
+    reason: String?,
+    accessToken: String?,
+  ) {
+    if (!currentOriginAllowed) return
+    val cleanToken = sanitizeArg(purchaseToken)
+    if (cleanToken.isEmpty()) return
+    val cleanPid = sanitizeArg(productId).takeIf { it.isNotEmpty() }
+    val cleanType = normalizeProductType(sanitizeArg(productType))
+    val cleanOrderId = sanitizeArg(orderId).takeIf { it.isNotEmpty() }
+    val cleanReason = sanitizeArg(reason).takeIf { it.isNotEmpty() }
+    val cleanAuth = sanitizeArg(accessToken).takeIf { it.isNotEmpty() }
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        billingActionListener.onFinalizePurchase(
+          cleanToken,
+          cleanPid,
+          cleanType,
+          cleanOrderId,
+          cleanReason,
+          cleanAuth,
+        )
       }
     }
   }
@@ -319,6 +454,15 @@ class PlayBillingBridge(
     reason: String? = null,
     purchases: List<BillingPurchaseItem>? = null,
     productId: String? = null,
+    backendSynced: Boolean? = null,
+    granted: Boolean? = null,
+    consumed: Boolean? = null,
+    acknowledged: Boolean? = null,
+    alreadyProcessed: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    grantResponse: JSONObject? = null,
+    consumeResponse: JSONObject? = null,
   ): String {
     val payload =
       JSONObject().apply {
@@ -333,6 +477,15 @@ class PlayBillingBridge(
           purchases.forEach { array.put(it.toJsonObject()) }
           put("purchases", array)
         }
+        if (backendSynced != null) put("backendSynced", backendSynced)
+        if (granted != null) put("granted", granted)
+        if (consumed != null) put("consumed", consumed)
+        if (acknowledged != null) put("acknowledged", acknowledged)
+        if (alreadyProcessed != null) put("alreadyProcessed", alreadyProcessed)
+        if (requiresAccessToken != null) put("requiresAccessToken", requiresAccessToken)
+        if (httpStatus != null) put("httpStatus", httpStatus)
+        if (grantResponse != null) put("grantResponse", grantResponse)
+        if (consumeResponse != null) put("consumeResponse", consumeResponse)
       }
     val payloadJson = payload.toString()
 
@@ -353,6 +506,15 @@ class PlayBillingBridge(
     reason: String? = null,
     purchases: List<BillingPurchaseItem>? = null,
     productId: String? = null,
+    backendSynced: Boolean? = null,
+    granted: Boolean? = null,
+    consumed: Boolean? = null,
+    acknowledged: Boolean? = null,
+    alreadyProcessed: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    grantResponse: JSONObject? = null,
+    consumeResponse: JSONObject? = null,
   ) {
     dispatchScript(
       buildPurchaseResultScript(
@@ -363,38 +525,155 @@ class PlayBillingBridge(
         reason = reason,
         purchases = purchases,
         productId = productId,
+        backendSynced = backendSynced,
+        granted = granted,
+        consumed = consumed,
+        acknowledged = acknowledged,
+        alreadyProcessed = alreadyProcessed,
+        requiresAccessToken = requiresAccessToken,
+        httpStatus = httpStatus,
+        grantResponse = grantResponse,
+        consumeResponse = consumeResponse,
       ),
     )
   }
 
-  fun dispatchConsumeResult(success: Boolean, purchaseToken: String, error: String?) {
-    val qToken = QuizWebBridge.quoteJsonString(purchaseToken)
-    val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
+  fun dispatchPurchaseFinalization(
+    finalization: BillingFinalizationResult,
+    responseCode: Int? = null,
+    purchases: List<BillingPurchaseItem>? = null,
+    productId: String? = null,
+  ) {
+    dispatchPurchaseResult(
+      status = finalization.status,
+      purchase = finalization.purchase,
+      error = finalization.error,
+      responseCode = responseCode,
+      reason = finalization.reason,
+      purchases = purchases,
+      productId = productId ?: finalization.purchase.productId.takeIf { it.isNotBlank() },
+      backendSynced = finalization.backendSynced,
+      granted = finalization.granted,
+      consumed = finalization.consumed,
+      acknowledged = finalization.acknowledged,
+      alreadyProcessed = finalization.alreadyProcessed,
+      requiresAccessToken = finalization.requiresAccessToken,
+      httpStatus = finalization.httpStatus,
+      grantResponse = finalization.grantResponse,
+      consumeResponse = finalization.consumeResponse,
+    )
+  }
 
-    val script =
-      """
+  internal fun buildConsumeResultScript(
+    success: Boolean,
+    purchaseToken: String,
+    error: String?,
+    consumed: Boolean? = null,
+    backendSynced: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    response: JSONObject? = null,
+  ): String {
+    val payload =
+      JSONObject().apply {
+        put("success", success)
+        put("purchaseToken", purchaseToken)
+        put("error", error ?: JSONObject.NULL)
+        if (consumed != null) put("consumed", consumed)
+        if (backendSynced != null) put("backendSynced", backendSynced)
+        if (requiresAccessToken != null) put("requiresAccessToken", requiresAccessToken)
+        if (httpStatus != null) put("httpStatus", httpStatus)
+        if (response != null) put("response", response)
+      }
+    val payloadJson = payload.toString()
+
+    return """
       (function() {
-        var payload = { success: $success, purchaseToken: $qToken, error: $errorJson };
+        var payload = $payloadJson;
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-consume', { detail: payload }));
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'consume', payload: payload } }));
       })();
-      """.trimIndent()
-    dispatchScript(script)
+    """.trimIndent()
   }
 
-  fun dispatchAcknowledgeResult(success: Boolean, purchaseToken: String, error: String?) {
-    val qToken = QuizWebBridge.quoteJsonString(purchaseToken)
-    val errorJson = if (error == null) "null" else QuizWebBridge.quoteJsonString(error)
+  fun dispatchConsumeResult(
+    success: Boolean,
+    purchaseToken: String,
+    error: String?,
+    consumed: Boolean? = null,
+    backendSynced: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    response: JSONObject? = null,
+  ) {
+    dispatchScript(
+      buildConsumeResultScript(
+        success = success,
+        purchaseToken = purchaseToken,
+        error = error,
+        consumed = consumed,
+        backendSynced = backendSynced,
+        requiresAccessToken = requiresAccessToken,
+        httpStatus = httpStatus,
+        response = response,
+      ),
+    )
+  }
 
-    val script =
-      """
+  internal fun buildAcknowledgeResultScript(
+    success: Boolean,
+    purchaseToken: String,
+    error: String?,
+    acknowledged: Boolean? = null,
+    backendSynced: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    response: JSONObject? = null,
+  ): String {
+    val payload =
+      JSONObject().apply {
+        put("success", success)
+        put("purchaseToken", purchaseToken)
+        put("error", error ?: JSONObject.NULL)
+        if (acknowledged != null) put("acknowledged", acknowledged)
+        if (backendSynced != null) put("backendSynced", backendSynced)
+        if (requiresAccessToken != null) put("requiresAccessToken", requiresAccessToken)
+        if (httpStatus != null) put("httpStatus", httpStatus)
+        if (response != null) put("response", response)
+      }
+    val payloadJson = payload.toString()
+
+    return """
       (function() {
-        var payload = { success: $success, purchaseToken: $qToken, error: $errorJson };
+        var payload = $payloadJson;
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-acknowledge', { detail: payload }));
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'acknowledge', payload: payload } }));
       })();
-      """.trimIndent()
-    dispatchScript(script)
+    """.trimIndent()
+  }
+
+  fun dispatchAcknowledgeResult(
+    success: Boolean,
+    purchaseToken: String,
+    error: String?,
+    acknowledged: Boolean? = null,
+    backendSynced: Boolean? = null,
+    requiresAccessToken: Boolean? = null,
+    httpStatus: Int? = null,
+    response: JSONObject? = null,
+  ) {
+    dispatchScript(
+      buildAcknowledgeResultScript(
+        success = success,
+        purchaseToken = purchaseToken,
+        error = error,
+        acknowledged = acknowledged,
+        backendSynced = backendSynced,
+        requiresAccessToken = requiresAccessToken,
+        httpStatus = httpStatus,
+        response = response,
+      ),
+    )
   }
 
   internal fun buildPurchasesListScript(

@@ -456,7 +456,10 @@ fun AuctionQuizApp(
         onPurchaseEvent = { status, purchase, error ->
           playBillingBridgeRef?.dispatchPurchaseResult(status, purchase, error)
         },
-        onItemAlreadyOwned = { productId, responseCode, matchedPurchase, querySuccess, purchases, error ->
+        onPurchaseFinalized = { finalResult ->
+          playBillingBridgeRef?.dispatchPurchaseFinalization(finalResult)
+        },
+        onAlreadyOwnedFinalized = { productId, responseCode, matchedPurchase, querySuccess, purchases, finalResult, error ->
           playBillingBridgeRef?.dispatchPurchasesList(
             success = querySuccess,
             purchases = purchases,
@@ -465,15 +468,24 @@ fun AuctionQuizApp(
             productId = productId,
             responseCode = responseCode,
           )
-          playBillingBridgeRef?.dispatchPurchaseResult(
-            status = "already_owned",
-            purchase = matchedPurchase,
-            error = error,
-            responseCode = responseCode,
-            reason = "item_already_owned",
-            purchases = purchases,
-            productId = productId,
-          )
+          if (finalResult != null) {
+            playBillingBridgeRef?.dispatchPurchaseFinalization(
+              finalization = finalResult,
+              responseCode = responseCode,
+              purchases = purchases,
+              productId = productId,
+            )
+          } else {
+            playBillingBridgeRef?.dispatchPurchaseResult(
+              status = "already_owned",
+              purchase = matchedPurchase,
+              error = error,
+              responseCode = responseCode,
+              reason = "item_already_owned",
+              purchases = purchases,
+              productId = productId,
+            )
+          }
         },
       )
     }
@@ -526,15 +538,71 @@ fun AuctionQuizApp(
               }
             }
 
-            override fun onConsumePurchase(purchaseToken: String) {
-              billingManager.consumePurchase(purchaseToken) { success, error ->
-                playBillingBridgeRef?.dispatchConsumeResult(success, purchaseToken, error)
+            override fun onConsumePurchase(
+              purchaseToken: String,
+              productId: String?,
+              accessToken: String?,
+            ) {
+              billingManager.consumePurchaseWithBackend(
+                purchaseToken = purchaseToken,
+                productId = productId,
+                overrideAccessToken = accessToken,
+              ) { success, consumed, backendSynced, requiresAccessToken, httpStatus, response, error ->
+                playBillingBridgeRef?.dispatchConsumeResult(
+                  success = success,
+                  purchaseToken = purchaseToken,
+                  error = error,
+                  consumed = consumed,
+                  backendSynced = backendSynced,
+                  requiresAccessToken = requiresAccessToken,
+                  httpStatus = httpStatus,
+                  response = response,
+                )
               }
             }
 
-            override fun onAcknowledgePurchase(purchaseToken: String) {
-              billingManager.acknowledgePurchase(purchaseToken) { success, error ->
-                playBillingBridgeRef?.dispatchAcknowledgeResult(success, purchaseToken, error)
+            override fun onAcknowledgePurchase(
+              purchaseToken: String,
+              productId: String?,
+              productType: String?,
+              accessToken: String?,
+            ) {
+              billingManager.acknowledgePurchaseWithBackend(
+                purchaseToken = purchaseToken,
+                productId = productId,
+                productType = productType,
+                overrideAccessToken = accessToken,
+              ) { success, acknowledged, backendSynced, requiresAccessToken, httpStatus, response, error ->
+                playBillingBridgeRef?.dispatchAcknowledgeResult(
+                  success = success,
+                  purchaseToken = purchaseToken,
+                  error = error,
+                  acknowledged = acknowledged,
+                  backendSynced = backendSynced,
+                  requiresAccessToken = requiresAccessToken,
+                  httpStatus = httpStatus,
+                  response = response,
+                )
+              }
+            }
+
+            override fun onFinalizePurchase(
+              purchaseToken: String,
+              productId: String?,
+              productType: String?,
+              orderId: String?,
+              reason: String?,
+              accessToken: String?,
+            ) {
+              billingManager.finalizePurchaseByToken(
+                purchaseToken = purchaseToken,
+                productId = productId,
+                productType = productType,
+                orderId = orderId,
+                reason = reason,
+                overrideAccessToken = accessToken,
+              ) { finalResult ->
+                playBillingBridgeRef?.dispatchPurchaseFinalization(finalResult)
               }
             }
 
@@ -605,8 +673,10 @@ fun AuctionQuizApp(
       android.util.Log.w("AuctionQuizApp", "Billing initialization bypassed", e)
     }
     try {
+      val promptEnabled = runCatching { BuildConfig.NOTIFICATION_PERMISSION_PROMPT.toBoolean() }.getOrDefault(true)
       if (
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        promptEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
           !hasRequestedNotificationPermission &&
           !QuizNotificationHelper.hasNotificationPermission(context)
       ) {

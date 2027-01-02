@@ -141,12 +141,32 @@ class PlayBillingTest {
       events.add("query:${customInappIds?.joinToString(",")}:${customSubsIds?.joinToString(",")}")
     }
 
-    override fun onConsumePurchase(purchaseToken: String) {
-      events.add("consume:$purchaseToken")
+    override fun onConsumePurchase(
+      purchaseToken: String,
+      productId: String?,
+      accessToken: String?,
+    ) {
+      events.add("consume:$purchaseToken:${productId.orEmpty()}:${accessToken.orEmpty()}")
     }
 
-    override fun onAcknowledgePurchase(purchaseToken: String) {
-      events.add("acknowledge:$purchaseToken")
+    override fun onAcknowledgePurchase(
+      purchaseToken: String,
+      productId: String?,
+      productType: String?,
+      accessToken: String?,
+    ) {
+      events.add("acknowledge:$purchaseToken:${productId.orEmpty()}:${productType.orEmpty()}:${accessToken.orEmpty()}")
+    }
+
+    override fun onFinalizePurchase(
+      purchaseToken: String,
+      productId: String?,
+      productType: String?,
+      orderId: String?,
+      reason: String?,
+      accessToken: String?,
+    ) {
+      events.add("finalize:$purchaseToken:${productId.orEmpty()}:${productType.orEmpty()}:${orderId.orEmpty()}:${reason.orEmpty()}:${accessToken.orEmpty()}")
     }
 
     override fun onQueryPurchases() {
@@ -193,8 +213,8 @@ class PlayBillingTest {
         "purchase:quiz_magnifier::opt_10:offer_tok_opt:",
         "purchase:quiz_magnifier::opt_4arg:offer_tok_4:user_456",
         "purchase:quiz_pass:::offer_legacy_3:user_789",
-        "consume:tok_1",
-        "acknowledge:tok_2",
+        "consume:tok_1::",
+        "acknowledge:tok_2:::",
         "queryPurchases",
         "query:custom_item:custom_item",
       ),
@@ -366,5 +386,185 @@ class PlayBillingTest {
     assertFalse(capturedQuerySuccess)
     assertEquals(0, capturedPurchasesCount)
     assertEquals("Play Billing is not connected.", capturedError)
+  }
+
+  @Test
+  fun `PlayBillingBackendClient normalizes endpoint and Bearer token`() {
+    assertEquals(
+      PlayBillingBackendClient.DEFAULT_BASE_URL,
+      PlayBillingBackendClient.normalizeBaseUrl(null),
+    )
+    assertEquals(
+      PlayBillingBackendClient.DEFAULT_BASE_URL,
+      PlayBillingBackendClient.normalizeBaseUrl("  "),
+    )
+    assertEquals(
+      "https://staging-api.example.com",
+      PlayBillingBackendClient.normalizeBaseUrl("https://staging-api.example.com///"),
+    )
+    assertEquals("jwt-abc-123", PlayBillingBackendClient.sanitizeAccessToken("Bearer jwt-abc-123"))
+    assertEquals("jwt-abc-123", PlayBillingBackendClient.sanitizeAccessToken("  jwt-abc-123  "))
+    assertEquals(null, PlayBillingBackendClient.sanitizeAccessToken("undefined"))
+    assertEquals("subscription", PlayBillingBackendClient.normalizeBackendProductType("subs"))
+    assertEquals("inapp", PlayBillingBackendClient.normalizeBackendProductType("inapp"))
+    assertEquals("auto", PlayBillingBackendClient.normalizeBackendProductType(null))
+  }
+
+  @Test
+  fun `PlayBillingBridge manages accessToken and forwards backend consume and finalize calls on allowed origin`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+    val listener = RecordingBillingListener()
+    val bridge = PlayBillingBridge(manager, listener) { null }
+
+    // Unauthorized origin cannot set or inspect accessToken
+    bridge.setAccessToken("secret-jwt")
+    assertFalse(bridge.hasAccessToken())
+    assertEquals("", bridge.getBackendEndpoint())
+
+    // Allowed origin
+    bridge.updateCurrentUrl("https://auction-quiz.unbone80.workers.dev/shop")
+    bridge.setAccessToken("Bearer jwt-user-token")
+    assertTrue(bridge.hasAccessToken())
+    assertEquals(PlayBillingBackendClient.DEFAULT_BASE_URL, bridge.getBackendEndpoint())
+
+    bridge.consumePurchase("tok_c1", "quiz_magnifier")
+    bridge.acknowledgePurchase("tok_a1", "quiz_pass", "subscription")
+    bridge.finalizePurchase("tok_f1", "quiz_magnifier", "inapp", "GPA.111", "retry", "override-jwt")
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertEquals(
+      listOf(
+        "consume:tok_c1:quiz_magnifier:",
+        "acknowledge:tok_a1:quiz_pass:subs:",
+        "finalize:tok_f1:quiz_magnifier:inapp:GPA.111:retry:override-jwt",
+      ),
+      listener.events,
+    )
+
+    bridge.clearAccessToken()
+    assertFalse(bridge.hasAccessToken())
+  }
+
+  @Test
+  fun `finalizePurchaseWithBackendAndPlay calls grant then consume when grant did not finalize consume`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val recordedRequests = mutableListOf<Triple<String, String, JSONObject>>()
+
+    val transport =
+      object : BillingHttpTransport {
+        override fun postJson(url: String, bearerToken: String, jsonBody: String): BillingHttpResponse {
+          val bodyJson = JSONObject(jsonBody)
+          recordedRequests.add(Triple(url, bearerToken, bodyJson))
+          return when {
+            url.endsWith(PlayBillingBackendClient.PATH_QUOTA_GRANT) ->
+              BillingHttpResponse(
+                200,
+                """{"ok":true,"grantedCount":10,"playFinalize":{"status":"FAILED","needsRetry":true}}""",
+              )
+            url.endsWith(PlayBillingBackendClient.PATH_PURCHASES_CONSUME) ->
+              BillingHttpResponse(
+                200,
+                """{"ok":true,"isConsumed":true,"consumptionState":"CONSUMED"}""",
+              )
+            else -> BillingHttpResponse(404, """{"ok":false,"error":"Not found"}""")
+          }
+        }
+      }
+
+    val backendClient =
+      PlayBillingBackendClient(
+        rawBaseUrl = "https://custom-api.example.com/",
+        transport = transport,
+      )
+    val syncExecutor = java.util.concurrent.Executor { it.run() }
+    val manager =
+      PlayBillingManager(
+        context = context,
+        backendClient = backendClient,
+        backendExecutor = syncExecutor,
+      )
+
+    // Without accessToken, returns requiresAccessToken = true and makes zero HTTP calls
+    var missingTokenResult: BillingFinalizationResult? = null
+    manager.finalizePurchaseByToken(
+      purchaseToken = "tok_123",
+      productId = "quiz_magnifier",
+      productType = "inapp",
+    ) { missingTokenResult = it }
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertTrue(missingTokenResult!!.requiresAccessToken)
+    assertFalse(missingTokenResult!!.granted)
+    assertFalse(missingTokenResult!!.consumed)
+    assertTrue(recordedRequests.isEmpty())
+
+    // With accessToken, calls grant -> sees needsRetry -> calls consume
+    manager.setAccessToken("jwt-from-web")
+    var completedResult: BillingFinalizationResult? = null
+    manager.finalizePurchaseByToken(
+      purchaseToken = "tok_123",
+      productId = "quiz_magnifier",
+      productType = "inapp",
+      orderId = "GPA.1234",
+      reason = null,
+    ) { completedResult = it }
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertEquals(2, recordedRequests.size)
+    assertEquals("https://custom-api.example.com/api/iap/quota/grant", recordedRequests[0].first)
+    assertEquals("jwt-from-web", recordedRequests[0].second)
+    assertEquals("tok_123", recordedRequests[0].third.getString("purchaseToken"))
+    assertEquals("inapp", recordedRequests[0].third.getString("productType"))
+
+    assertEquals("https://custom-api.example.com/api/iap/purchases/consume", recordedRequests[1].first)
+    assertEquals("jwt-from-web", recordedRequests[1].second)
+    assertEquals("tok_123", recordedRequests[1].third.getString("purchaseToken"))
+
+    assertTrue(completedResult!!.backendSynced)
+    assertTrue(completedResult!!.granted)
+    assertTrue(completedResult!!.consumed)
+    assertTrue(completedResult!!.acknowledged)
+    assertFalse(completedResult!!.requiresAccessToken)
+    assertEquals(null, completedResult!!.error)
+  }
+
+  @Test
+  fun `consumePurchaseWithBackend calls backend consume API and returns enriched result`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val transport =
+      object : BillingHttpTransport {
+        override fun postJson(url: String, bearerToken: String, jsonBody: String): BillingHttpResponse {
+          return BillingHttpResponse(
+            200,
+            """{"ok":true,"isConsumed":true,"consumptionState":1}""",
+          )
+        }
+      }
+    val backendClient = PlayBillingBackendClient(transport = transport)
+    val manager =
+      PlayBillingManager(
+        context = context,
+        backendClient = backendClient,
+        backendExecutor = java.util.concurrent.Executor { it.run() },
+      )
+    manager.setAccessToken("jwt-consume-test")
+
+    var successFlag = false
+    var consumedFlag = false
+    var syncedFlag = false
+    var statusOut: Int? = null
+    manager.consumePurchaseWithBackend("tok_consume_99", "quiz_magnifier") { success, consumed, synced, _, status, _, _ ->
+      successFlag = success
+      consumedFlag = consumed
+      syncedFlag = synced
+      statusOut = status
+    }
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertTrue(successFlag)
+    assertTrue(consumedFlag)
+    assertTrue(syncedFlag)
+    assertEquals(200, statusOut)
   }
 }
