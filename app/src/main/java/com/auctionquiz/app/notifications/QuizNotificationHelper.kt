@@ -59,6 +59,12 @@ object QuizNotificationHelper {
     }
   }
 
+  fun isNotificationPermissionPromptEnabled(rawValue: String?): Boolean {
+    val normalized = rawValue?.trim()?.lowercase().orEmpty()
+    if (normalized.isEmpty()) return true
+    return normalized !in setOf("false", "0", "no", "off", "n", "disabled")
+  }
+
   fun getTopicChannelStatuses(context: Context): List<TopicChannelStatus> {
     val appNotificationsEnabled = hasNotificationPermission(context)
     val cachedTopics = FcmTopicStore(context).getCachedTopics().filter { it.active && isValidFcmTopic(it.fcmTopic) }

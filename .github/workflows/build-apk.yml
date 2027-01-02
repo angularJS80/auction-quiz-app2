@@ -58,6 +58,76 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Prepare .env from GitHub Secrets and Variables
+        env:
+          ENV_FILE: ${{ vars.ENV_FILE || secrets.ENV_FILE }}
+          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID || secrets.ADMOB_APP_ID }}
+          ADMOB_BANNER_AD_UNIT_ID: ${{ vars.ADMOB_BANNER_AD_UNIT_ID || secrets.ADMOB_BANNER_AD_UNIT_ID }}
+          ADMOB_INTERSTITIAL_AD_UNIT_ID: ${{ vars.ADMOB_INTERSTITIAL_AD_UNIT_ID || secrets.ADMOB_INTERSTITIAL_AD_UNIT_ID }}
+          ADMOB_REWARDED_AD_UNIT_ID: ${{ vars.ADMOB_REWARDED_AD_UNIT_ID || secrets.ADMOB_REWARDED_AD_UNIT_ID }}
+          ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID: ${{ vars.ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID || secrets.ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID }}
+          ADMOB_APP_OPEN_AD_UNIT_ID: ${{ vars.ADMOB_APP_OPEN_AD_UNIT_ID || secrets.ADMOB_APP_OPEN_AD_UNIT_ID }}
+          ADMOB_NATIVE_AD_UNIT_ID: ${{ vars.ADMOB_NATIVE_AD_UNIT_ID || secrets.ADMOB_NATIVE_AD_UNIT_ID }}
+          PLAY_BILLING_INAPP_PRODUCT_IDS: ${{ vars.PLAY_BILLING_INAPP_PRODUCT_IDS || secrets.PLAY_BILLING_INAPP_PRODUCT_IDS }}
+          PLAY_BILLING_SUBS_PRODUCT_IDS: ${{ vars.PLAY_BILLING_SUBS_PRODUCT_IDS || secrets.PLAY_BILLING_SUBS_PRODUCT_IDS }}
+          PLAY_BILLING_PUBLIC_KEY: ${{ vars.PLAY_BILLING_PUBLIC_KEY || secrets.PLAY_BILLING_PUBLIC_KEY }}
+          NOTIFICATION_PERMISSION_PROMPT: ${{ vars.NOTIFICATION_PERMISSION_PROMPT || secrets.NOTIFICATION_PERMISSION_PROMPT }}
+          BACKEND_API_BASE_URL: ${{ vars.BACKEND_API_BASE_URL || secrets.BACKEND_API_BASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          keys = [
+              "ADMOB_APP_ID",
+              "ADMOB_BANNER_AD_UNIT_ID",
+              "ADMOB_INTERSTITIAL_AD_UNIT_ID",
+              "ADMOB_REWARDED_AD_UNIT_ID",
+              "ADMOB_REWARDED_INTERSTITIAL_AD_UNIT_ID",
+              "ADMOB_APP_OPEN_AD_UNIT_ID",
+              "ADMOB_NATIVE_AD_UNIT_ID",
+              "PLAY_BILLING_INAPP_PRODUCT_IDS",
+              "PLAY_BILLING_SUBS_PRODUCT_IDS",
+              "PLAY_BILLING_PUBLIC_KEY",
+              "NOTIFICATION_PERMISSION_PROMPT",
+              "BACKEND_API_BASE_URL",
+          ]
+
+          raw_env_file = os.environ.get("ENV_FILE", "")
+          example_path = Path(".env.example")
+          if raw_env_file.strip():
+              lines = raw_env_file.splitlines()
+          elif example_path.exists():
+              lines = example_path.read_text(encoding="utf-8").splitlines()
+          else:
+              lines = []
+
+          overrides = {}
+          for key in keys:
+              val = os.environ.get(key, "").strip()
+              if val:
+                  overrides[key] = val
+
+          updated = []
+          seen = set()
+          for line in lines:
+              stripped = line.strip()
+              if stripped and not stripped.startswith("#") and "=" in line:
+                  k = line.split("=", 1)[0].strip()
+                  if k in overrides:
+                      updated.append(f"{k}={overrides[k]}")
+                      seen.add(k)
+                      continue
+              updated.append(line)
+
+          for k, v in overrides.items():
+              if k not in seen:
+                  updated.append(f"{k}={v}")
+
+          Path(".env").write_text("\n".join(updated) + "\n", encoding="utf-8")
+          print("Prepared .env overrides:", ", ".join(sorted(overrides.keys())) or "none (defaults)")
+          PY
+
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
@@ -71,6 +141,10 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Remove temporary .env
+        if: always()
+        run: rm -f .env
 
       - name: Resolve TEST_MODE
         id: test_mode

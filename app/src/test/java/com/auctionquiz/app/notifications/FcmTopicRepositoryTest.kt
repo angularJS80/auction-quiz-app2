@@ -306,4 +306,21 @@ class FcmTopicRepositoryTest {
     assertEquals("comment", channels.getJSONObject(0).getString("fcmTopic"))
     assertTrue(channels.getJSONObject(0).getBoolean("enabled"))
   }
+
+  @Test
+  fun `isNotificationPermissionPromptEnabled handles false variants whitespace and defaults`() {
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("false"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("FALSE"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled(" false \n"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("0"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("off"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("no"))
+    assertFalse(QuizNotificationHelper.isNotificationPermissionPromptEnabled("disabled"))
+
+    assertTrue(QuizNotificationHelper.isNotificationPermissionPromptEnabled("true"))
+    assertTrue(QuizNotificationHelper.isNotificationPermissionPromptEnabled("TRUE"))
+    assertTrue(QuizNotificationHelper.isNotificationPermissionPromptEnabled(""))
+    assertTrue(QuizNotificationHelper.isNotificationPermissionPromptEnabled("   "))
+    assertTrue(QuizNotificationHelper.isNotificationPermissionPromptEnabled(null))
+  }
 }

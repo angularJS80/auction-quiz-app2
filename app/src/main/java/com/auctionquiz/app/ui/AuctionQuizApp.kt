@@ -249,7 +249,7 @@ fun AuctionQuizApp(
 
   val requestNotificationPermission: () -> Unit = {
     val promptConfig = runCatching<String> { BuildConfig.NOTIFICATION_PERMISSION_PROMPT }.getOrDefault("true")
-    val promptAllowed = promptConfig.isBlank() || promptConfig.toBooleanStrictOrNull() != false
+    val promptAllowed = QuizNotificationHelper.isNotificationPermissionPromptEnabled(promptConfig)
     if (!promptAllowed) {
       syncNotificationStateToWeb(true)
     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -715,7 +715,12 @@ fun AuctionQuizApp(
       android.util.Log.w("AuctionQuizApp", "Billing initialization bypassed", e)
     }
     try {
-      val promptEnabled = runCatching { BuildConfig.NOTIFICATION_PERMISSION_PROMPT.toBoolean() }.getOrDefault(true)
+      val promptEnabled =
+        runCatching {
+          QuizNotificationHelper.isNotificationPermissionPromptEnabled(
+            BuildConfig.NOTIFICATION_PERMISSION_PROMPT
+          )
+        }.getOrDefault(true)
       if (
         promptEnabled &&
           Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
