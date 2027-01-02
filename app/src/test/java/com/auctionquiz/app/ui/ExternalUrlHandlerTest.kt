@@ -230,4 +230,103 @@ class ExternalUrlHandlerTest {
     )
     assertFalse(launched)
   }
+
+  @Test
+  fun `buildPlayStoreDeepLinkUrl resolves subscriptions order history payment methods and explicit play store urls`() {
+    assertEquals(
+      "https://play.google.com/store/account/subscriptions",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "subscriptions", null),
+    )
+    assertEquals(
+      "https://play.google.com/store/account/subscriptions?sku=quiz_pass_monthly&package=${context.packageName}",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "subscriptions", "quiz_pass_monthly"),
+    )
+    assertEquals(
+      "https://play.google.com/store/account/orderhistory",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "order_history", null),
+    )
+    assertEquals(
+      "https://play.google.com/store/paymentmethods",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "payment_methods", null),
+    )
+    assertEquals(
+      "https://play.google.com/store/apps/details?id=${context.packageName}",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "app_details", null),
+    )
+    assertEquals(
+      "https://play.google.com/store/account/subscriptions",
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(
+        context,
+        "https://play.google.com/store/account/subscriptions",
+        null,
+      ),
+    )
+    assertNull(
+      ExternalUrlHandler.buildPlayStoreDeepLinkUrl(
+        context,
+        "https://evil.example.com/store/account/subscriptions",
+        null,
+      )
+    )
+    assertNull(ExternalUrlHandler.buildPlayStoreDeepLinkUrl(context, "unknown_target", null))
+  }
+
+  @Test
+  fun `openPlayStoreDeepLink opens Play Store app first and falls back to browser when unavailable`() {
+    var launchedIntent: Intent? = null
+    val appResult =
+      ExternalUrlHandler.openPlayStoreDeepLinkTarget(
+        context = context,
+        target = "order_history",
+        intentLauncher = { launchedIntent = it },
+      )
+    assertTrue(appResult.opened)
+    assertTrue(appResult.openedInPlayStoreApp)
+    assertEquals("https://play.google.com/store/account/orderhistory", appResult.url)
+    assertEquals(ExternalUrlHandler.PLAY_STORE_PACKAGE, launchedIntent?.`package`)
+    assertEquals(
+      "https://play.google.com/store/account/orderhistory",
+      launchedIntent?.dataString,
+    )
+
+    var browserFallbackUrl: String? = null
+    val fallbackResult =
+      ExternalUrlHandler.openPlayStoreDeepLinkTarget(
+        context = context,
+        target = "subscriptions",
+        intentLauncher = { throw ActivityNotFoundException("Play Store missing") },
+        externalBrowserLauncher = { url ->
+          browserFallbackUrl = url
+          true
+        },
+      )
+    assertTrue(fallbackResult.opened)
+    assertFalse(fallbackResult.openedInPlayStoreApp)
+    assertEquals("https://play.google.com/store/account/subscriptions", browserFallbackUrl)
+  }
+
+  @Test
+  fun `handleUrl intercepts play store urls externally and ignores non store play paths`() {
+    var launchedIntent: Intent? = null
+    assertTrue(
+      ExternalUrlHandler.handleUrl(
+        context = context,
+        view = null,
+        rawUrl = "https://play.google.com/store/account/subscriptions",
+        intentLauncher = { launchedIntent = it },
+      )
+    )
+    assertEquals(ExternalUrlHandler.PLAY_STORE_PACKAGE, launchedIntent?.`package`)
+
+    launchedIntent = null
+    assertFalse(
+      ExternalUrlHandler.handleUrl(
+        context = context,
+        view = null,
+        rawUrl = "https://play.google.com/about",
+        intentLauncher = { launchedIntent = it },
+      )
+    )
+    assertNull(launchedIntent)
+  }
 }

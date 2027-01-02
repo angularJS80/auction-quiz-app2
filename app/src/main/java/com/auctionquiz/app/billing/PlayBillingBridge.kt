@@ -1,12 +1,14 @@
 package com.auctionquiz.app.billing
 
 import android.app.Activity
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.auctionquiz.app.bridge.QuizWebBridge
 import com.auctionquiz.app.notifications.QuizNotificationHelper
+import com.auctionquiz.app.ui.ExternalUrlHandler
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,11 +37,13 @@ interface BillingActionListener {
     accessToken: String? = null,
   ) {}
   fun onQueryPurchases()
+  fun onOpenPlayStoreDeepLink(target: String, productId: String? = null): Boolean = false
 }
 
 class PlayBillingBridge(
   private val billingManager: PlayBillingManager,
   private val billingActionListener: BillingActionListener,
+  private val appContext: Context? = null,
   private val getWebView: () -> WebView?,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -103,6 +107,15 @@ class PlayBillingBridge(
     val products = billingManager.getCachedProductItems()
     val array = JSONArray()
     products.forEach { array.put(it.toJsonObject()) }
+    return array.toString()
+  }
+
+  @JavascriptInterface
+  fun getCachedPurchases(): String {
+    if (!currentOriginAllowed) return "[]"
+    val purchases = billingManager.getCachedPurchaseItems()
+    val array = JSONArray()
+    purchases.forEach { array.put(it.toJsonObject()) }
     return array.toString()
   }
 
@@ -396,6 +409,89 @@ class PlayBillingBridge(
         billingActionListener.onQueryPurchases()
       }
     }
+  }
+
+  @JavascriptInterface
+  fun getPlayStoreDeepLinkUrl(target: String?): String {
+    return getPlayStoreDeepLinkUrl(target, null)
+  }
+
+  @JavascriptInterface
+  fun getPlayStoreDeepLinkUrl(target: String?, productId: String?): String {
+    if (!currentOriginAllowed) return ""
+    val ctx = appContext ?: getWebView()?.context ?: return ""
+    return ExternalUrlHandler.buildPlayStoreDeepLinkUrl(
+      context = ctx,
+      target = sanitizeArg(target),
+      productId = sanitizeArg(productId).takeIf { it.isNotEmpty() },
+    ).orEmpty()
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreSubscriptions(): Boolean {
+    return openPlayStoreDeepLink("subscriptions", null)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreSubscriptions(productId: String?): Boolean {
+    return openPlayStoreDeepLink("subscriptions", productId)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreSubscription(): Boolean {
+    return openPlayStoreDeepLink("subscriptions", null)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreSubscription(productId: String?): Boolean {
+    return openPlayStoreDeepLink("subscriptions", productId)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreOrderHistory(): Boolean {
+    return openPlayStoreDeepLink("order_history", null)
+  }
+
+  @JavascriptInterface
+  fun openPlayStorePaymentMethods(): Boolean {
+    return openPlayStoreDeepLink("payment_methods", null)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreDeepLink(target: String?): Boolean {
+    return openPlayStoreDeepLink(target, null)
+  }
+
+  @JavascriptInterface
+  fun openPlayStoreDeepLink(target: String?, productId: String?): Boolean {
+    if (!currentOriginAllowed) return false
+    val cleanTarget = sanitizeArg(target).ifEmpty { "subscriptions" }
+    val cleanPid = sanitizeArg(productId).takeIf { it.isNotEmpty() }
+    val resolvedUrl =
+      appContext?.let {
+        ExternalUrlHandler.buildPlayStoreDeepLinkUrl(it, cleanTarget, cleanPid)
+      }
+        ?: getWebView()?.context?.let {
+          ExternalUrlHandler.buildPlayStoreDeepLinkUrl(it, cleanTarget, cleanPid)
+        }
+        ?: ""
+    if (resolvedUrl.isEmpty()) {
+      dispatchDeepLinkResult(
+        success = false,
+        target = cleanTarget,
+        url = "",
+        productId = cleanPid,
+        openedInPlayStoreApp = false,
+        error = "Unsupported Google Play deep link target: $cleanTarget",
+      )
+      return false
+    }
+    mainHandler.post {
+      if (currentOriginAllowed) {
+        billingActionListener.onOpenPlayStoreDeepLink(cleanTarget, cleanPid)
+      }
+    }
+    return true
   }
 
   private fun dispatchScript(script: String) {
@@ -700,10 +796,63 @@ class PlayBillingBridge(
     return """
       (function() {
         var payload = $payloadJson;
+        if (!window.__AUCTION_QUIZ_BILLING__) window.__AUCTION_QUIZ_BILLING__ = {};
+        if (payload.success) {
+          window.__AUCTION_QUIZ_BILLING__.purchases = payload.purchases;
+        }
+        window.__AUCTION_QUIZ_BILLING__.lastPurchasesSync = payload;
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-purchases', { detail: payload }));
         window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'purchases', payload: payload } }));
       })();
     """.trimIndent()
+  }
+
+  internal fun buildDeepLinkResultScript(
+    success: Boolean,
+    target: String,
+    url: String,
+    productId: String? = null,
+    openedInPlayStoreApp: Boolean = false,
+    error: String? = null,
+  ): String {
+    val payload =
+      JSONObject().apply {
+        put("success", success)
+        put("target", target)
+        put("url", url)
+        put("openedInPlayStoreApp", openedInPlayStoreApp)
+        put("error", error ?: JSONObject.NULL)
+        if (productId != null) put("productId", productId)
+      }
+    val payloadJson = payload.toString()
+
+    return """
+      (function() {
+        var payload = $payloadJson;
+        window.dispatchEvent(new CustomEvent('auction-quiz-billing-deeplink', { detail: payload }));
+        window.dispatchEvent(new CustomEvent('auction-quiz-billing-event', { detail: { action: 'deeplink', payload: payload } }));
+      })();
+    """.trimIndent()
+  }
+
+  fun dispatchDeepLinkResult(
+    success: Boolean,
+    target: String,
+    url: String,
+    productId: String? = null,
+    openedInPlayStoreApp: Boolean = false,
+    error: String? = null,
+  ) {
+    dispatchScript(
+      buildDeepLinkResultScript(
+        success = success,
+        target = target,
+        url = url,
+        productId = productId,
+        openedInPlayStoreApp = openedInPlayStoreApp,
+        error = error,
+      ),
+    )
   }
 
   fun dispatchPurchasesList(

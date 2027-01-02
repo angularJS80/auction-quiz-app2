@@ -172,6 +172,11 @@ class PlayBillingTest {
     override fun onQueryPurchases() {
       events.add("queryPurchases")
     }
+
+    override fun onOpenPlayStoreDeepLink(target: String, productId: String?): Boolean {
+      events.add("deeplink:$target:${productId.orEmpty()}")
+      return true
+    }
   }
 
   @Test
@@ -566,5 +571,115 @@ class PlayBillingTest {
     assertTrue(consumedFlag)
     assertTrue(syncedFlag)
     assertEquals(200, statusOut)
+  }
+
+  @Test
+  fun `PlayBillingBridge exposes Play Store deep links and cached purchases with origin check`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+    val listener = RecordingBillingListener()
+    val bridge = PlayBillingBridge(manager, listener, appContext = context) { null }
+
+    // Unauthorized origin is rejected
+    assertEquals("[]", bridge.getCachedPurchases())
+    assertEquals("", bridge.getPlayStoreDeepLinkUrl("subscriptions"))
+    assertFalse(bridge.openPlayStoreSubscriptions())
+    assertFalse(bridge.openPlayStoreOrderHistory())
+    assertFalse(bridge.openPlayStorePaymentMethods())
+    assertFalse(bridge.openPlayStoreDeepLink("subscriptions", "quiz_pass_monthly"))
+    shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(listener.events.isEmpty())
+
+    // Allowed origin
+    bridge.updateCurrentUrl("https://auction-quiz.unbone80.workers.dev/shop")
+    assertEquals("[]", bridge.getCachedPurchases())
+    assertEquals(
+      "https://play.google.com/store/account/subscriptions",
+      bridge.getPlayStoreDeepLinkUrl("subscriptions"),
+    )
+    assertEquals(
+      "https://play.google.com/store/account/subscriptions?sku=quiz_pass_monthly&package=${context.packageName}",
+      bridge.getPlayStoreDeepLinkUrl("subscriptions", "quiz_pass_monthly"),
+    )
+    assertEquals(
+      "https://play.google.com/store/account/orderhistory",
+      bridge.getPlayStoreDeepLinkUrl("order_history"),
+    )
+    assertEquals(
+      "https://play.google.com/store/paymentmethods",
+      bridge.getPlayStoreDeepLinkUrl("payment_methods"),
+    )
+
+    assertTrue(bridge.openPlayStoreSubscriptions())
+    assertTrue(bridge.openPlayStoreSubscriptions("quiz_pass_monthly"))
+    assertTrue(bridge.openPlayStoreSubscription("quiz_pass_yearly"))
+    assertTrue(bridge.openPlayStoreOrderHistory())
+    assertTrue(bridge.openPlayStorePaymentMethods())
+    assertTrue(bridge.openPlayStoreDeepLink("https://play.google.com/store/account/orderhistory"))
+    assertFalse(bridge.openPlayStoreDeepLink("https://evil.example.com/phish"))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertEquals(
+      listOf(
+        "deeplink:subscriptions:",
+        "deeplink:subscriptions:quiz_pass_monthly",
+        "deeplink:subscriptions:quiz_pass_yearly",
+        "deeplink:order_history:",
+        "deeplink:payment_methods:",
+        "deeplink:https://play.google.com/store/account/orderhistory:",
+      ),
+      listener.events,
+    )
+  }
+
+  @Test
+  fun `PlayBillingBridge builds startup_sync purchases script and deep link result script`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val manager = PlayBillingManager(context)
+    val bridge = PlayBillingBridge(manager, RecordingBillingListener(), appContext = context) { null }
+    val purchase =
+      BillingPurchaseItem(
+        orderId = "GPA.2222-3333",
+        productId = "quiz_pass_monthly",
+        purchaseToken = "tok_sub_startup",
+        purchaseTime = 1720000100L,
+        purchaseState = "purchased",
+        isAcknowledged = true,
+        isAutoRenewing = true,
+        signature = "sig",
+        originalJson = """{"orderId":"GPA.2222-3333"}""",
+        signatureVerified = true,
+        products = listOf("quiz_pass_monthly"),
+        productType = "subs",
+      )
+
+    val startupScript =
+      bridge.buildPurchasesListScript(
+        success = true,
+        purchases = listOf(purchase),
+        error = null,
+        reason = "startup_sync",
+      )
+    assertTrue(startupScript.contains("window.__AUCTION_QUIZ_BILLING__.purchases = payload.purchases"))
+    assertTrue(startupScript.contains("window.__AUCTION_QUIZ_BILLING__.lastPurchasesSync = payload"))
+    assertTrue(startupScript.contains("\"reason\":\"startup_sync\""))
+    assertTrue(startupScript.contains("auction-quiz-billing-purchases"))
+    assertTrue(startupScript.contains("action: 'purchases'"))
+
+    val deepLinkScript =
+      bridge.buildDeepLinkResultScript(
+        success = true,
+        target = "subscriptions",
+        url = "https://play.google.com/store/account/subscriptions?sku=quiz_pass_monthly&package=com.auctionquiz.app",
+        productId = "quiz_pass_monthly",
+        openedInPlayStoreApp = true,
+        error = null,
+      )
+    assertTrue(deepLinkScript.contains("auction-quiz-billing-deeplink"))
+    assertTrue(deepLinkScript.contains("action: 'deeplink'"))
+    assertTrue(deepLinkScript.contains("\"success\":true"))
+    assertTrue(deepLinkScript.contains("\"target\":\"subscriptions\""))
+    assertTrue(deepLinkScript.contains("\"openedInPlayStoreApp\":true"))
+    assertTrue(deepLinkScript.contains("\"productId\":\"quiz_pass_monthly\""))
   }
 }

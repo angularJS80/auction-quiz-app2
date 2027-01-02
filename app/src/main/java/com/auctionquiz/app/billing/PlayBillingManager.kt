@@ -59,6 +59,7 @@ class PlayBillingManager(
   private val mainHandler = Handler(Looper.getMainLooper())
   private val cachedProductDetails = ConcurrentHashMap<String, ProductDetails>()
   private val lastLaunchSelections = ConcurrentHashMap<String, SelectedLaunchOption>()
+  @Volatile private var cachedPurchaseItems: List<BillingPurchaseItem> = emptyList()
   private val isConnected = AtomicBoolean(false)
   private val retryCount = AtomicInteger(0)
   private val alreadyOwnedInFlight = AtomicBoolean(false)
@@ -74,6 +75,8 @@ class PlayBillingManager(
   }
 
   fun hasAccessToken(): Boolean = backendClient.hasAccessToken()
+
+  fun getCachedPurchaseItems(): List<BillingPurchaseItem> = cachedPurchaseItems
 
   private data class SelectedLaunchOption(
     val productType: String,
@@ -148,8 +151,9 @@ class PlayBillingManager(
       retryCount.set(0)
       mainHandler.post { onBillingReadyChanged(true) }
 
-      // Warm up products cache for configured IDs
+      // Warm up products and owned purchases caches for configured IDs
       queryConfiguredProductsInternal()
+      queryPurchases { _, _, _ -> }
     } else {
       Log.w(TAG, "Google Play Billing setup failed with code: ${billingResult.responseCode} (${billingResult.debugMessage})")
       isConnected.set(false)
@@ -1366,6 +1370,9 @@ class PlayBillingManager(
     fun finish(inappOk: Boolean, subsOk: Boolean, totalPurchases: List<Pair<Purchase, String>>) {
       val items = totalPurchases.map { (p, type) -> buildPurchaseItem(p, fallbackProductType = type) }
       val anyOk = inappOk || subsOk
+      if (anyOk) {
+        cachedPurchaseItems = items
+      }
       val error = if (anyOk) null else "Failed to query purchases."
       mainHandler.post { onResult(anyOk, items, error) }
     }

@@ -573,6 +573,7 @@ export type AuctionQuizBillingPurchase = {
 | `isBillingReady()` | - | Google Play 결제 서비스 연결 완료 여부 동기 반환 (`boolean`) |
 | `getConfiguredProductIds()` | - | 환경변수에 등록된 상품 ID·백엔드 엔드포인트·토큰 등록 여부 반환 (`{ inapp, subs, hasPublicKey, backendBaseUrl, hasAccessToken }`) |
 | `getCachedProducts()` | - | 현재 캐시된 상품 상세 목록 반환 (`AuctionQuizBillingProduct[]`) |
+| `getCachedPurchases()` | - | 앱 실행 시 웜업 및 최근 조회로 캐시된 Google Play 보유 구매 목록 JSON 문자열 반환 (`AuctionQuizBillingPurchase[]`) |
 | `queryProductDetails(productIdsJson?, type?)` | 선택 (JSON 배열 문자열, `'inapp' \| 'subs'`) | 상품 정보 조회 요청. 인자 생략 시 환경변수에 등록된 상품 전체 자동 조회 |
 | `purchaseWithOption(productId, purchaseOptionId?, offerToken?, accountId?)` | `productId` (필수), `purchaseOptionId` (구매 옵션 ID), `offerToken`, `accountId` | 구매 옵션 ID와 오퍼 토큰을 명시해 Google Play 결제 호출 |
 | `purchase(productId, offerToken?, accountId?, purchaseOptionId?)` | 1/2/3/4인자 지원 (`inapp`/`subs`를 2번째 인자로 전달하는 호출도 자동 호환) | Google Play 결제 바텀시트 호출 (완료 시 안드로이드가 자동으로 `grant` + `consume/acknowledge` 수행) |
@@ -580,6 +581,11 @@ export type AuctionQuizBillingPurchase = {
 | `acknowledgePurchase(purchaseToken, productId?, productType?, accessToken?)` | `purchaseToken` (필수), `productId`·`productType`·`accessToken` (선택) | 백엔드 `POST /api/iap/purchases/acknowledge` 호출 및 필요 시 Play SDK 승인 처리 |
 | `finalizePurchase(purchaseToken, productId?, productType?, accessToken?)` | `purchaseToken` (필수) 등 (최대 6인자 지원) | 미완료/재시도 결제 건에 대해 안드로이드가 `grant` → `consume/acknowledge` 일괄 후처리 실행 |
 | `queryPurchases()` | - | 현재 유효한 구매 내역 조회 (복원 또는 미소비 확인용) |
+| `openPlayStoreSubscriptions(productId?)` | `productId` (선택, 특정 구독 SKU 지정 시 해당 구독 관리 화면으로 직행) | Google Play 스토어 **구독 관리/상태** 딥링크 열기 (`openPlayStoreSubscription` 별칭 지원, `boolean` 반환) |
+| `openPlayStoreOrderHistory()` | - | Google Play 스토어 **결제·구매 내역(주문 기록)** 화면 열기 (`boolean` 반환) |
+| `openPlayStorePaymentMethods()` | - | Google Play 스토어 **결제 수단 관리** 화면 열기 (`boolean` 반환) |
+| `openPlayStoreDeepLink(target, productId?)` | `target`: `'subscriptions' \| 'order_history' \| 'payment_methods' \| 'app_details'` 또는 `https://play.google.com/store/...` URL | 지정 대상 또는 Play 스토어 URL을 스토어 앱(`com.android.vending`)으로 직접 열기 (미설치 시 외부 브라우저 폴백) |
+| `getPlayStoreDeepLinkUrl(target, productId?)` | `target`, `productId` (선택) | 실제로 열릴 Google Play 스토어 앱링크 URL 문자열 반환 |
 
 ---
 
@@ -595,10 +601,13 @@ export type AuctionQuizBillingPurchase = {
    - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null, consumed?: boolean, backendSynced?: boolean, requiresAccessToken?: boolean, httpStatus?: number, response?: any }`
 5. **`auction-quiz-billing-acknowledge`**: 승인 완료/실패 시 발생
    - `e.detail`: `{ success: boolean, purchaseToken: string, error: string | null, acknowledged?: boolean, backendSynced?: boolean, requiresAccessToken?: boolean, httpStatus?: number, response?: any }`
-6. **`auction-quiz-billing-purchases`**: 구매 내역 조회/동기화/이미 보유 복구 완료 시 발생
-   - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null, reason: 'query' | 'item_already_owned' | 'resume_sync', productId?: string, responseCode?: number }`
-7. **`auction-quiz-billing-event`**: 모든 결제 이벤트를 하나로 수신하는 통합 이벤트
-   - `e.detail`: `{ action: 'ready' | 'products' | 'purchase' | 'consume' | 'acknowledge' | 'purchases', payload: any }`
+6. **`auction-quiz-billing-purchases`**: 앱 구동 자동 동기화·구매 내역 조회·이미 보유 복구 완료 시 발생
+   - `e.detail`: `{ success: boolean, purchases: AuctionQuizBillingPurchase[], error: string | null, reason: 'startup_sync' | 'query' | 'item_already_owned' | 'resume_sync', productId?: string, responseCode?: number }`
+   - 성공 시 전역 스냅샷에도 자동 저장됩니다: `window.__AUCTION_QUIZ_BILLING__.purchases`, `window.__AUCTION_QUIZ_BILLING__.lastPurchasesSync`
+7. **`auction-quiz-billing-deeplink`**: Google Play 스토어 딥링크 요청 실행 결과 전달 시 발생
+   - `e.detail`: `{ success: boolean, target: string, url: string, openedInPlayStoreApp: boolean, error: string | null, productId?: string }`
+8. **`auction-quiz-billing-event`**: 모든 결제 이벤트를 하나로 수신하는 통합 이벤트
+   - `e.detail`: `{ action: 'ready' | 'products' | 'purchase' | 'consume' | 'acknowledge' | 'purchases' | 'deeplink', payload: any }`
 
 ---
 
@@ -606,7 +615,7 @@ export type AuctionQuizBillingPurchase = {
 
 이제 결제 완료 후 **백엔드 검증·지급(`POST /api/iap/quota/grant`)과 Google Play 소비·확정(`POST /api/iap/purchases/consume`, `POST /api/iap/purchases/acknowledge`)까지 Android 앱에서 일괄 처리**하고 최종 결과를 웹으로 전달합니다.
 
-#### 웹 변경 필수 사항 3가지
+#### 웹 변경 필수 사항 5가지
 1. **로그인/세션 갱신 시 `accessToken` 전달**:
    - Supabase 로그인 완료, 세션 복원, 토큰 리프레시 시마다 `window.AuctionQuizBilling?.setAccessToken(session.access_token)`을 호출하세요.
    - 로그아웃 시에는 `window.AuctionQuizBilling?.clearAccessToken()`을 호출하세요.
@@ -616,13 +625,23 @@ export type AuctionQuizBillingPurchase = {
 3. **토큰 누락(`requiresAccessToken`) 및 실패 재시도 처리**:
    - `e.detail.requiresAccessToken === true`이면 최신 `access_token`을 다시 전달한 뒤 `window.AuctionQuizBilling?.finalizePurchase(purchase.purchaseToken, purchase.productId, purchase.productType)`를 호출해 재처리하세요.
    - 지급(`granted === true`)은 되었지만 소비/확정만 실패(`!consumed` / `!acknowledged`)한 경우 `window.AuctionQuizBilling?.consumePurchase(token, productId)` 또는 `acknowledgePurchase(token, productId, 'subscription')`로 후속 처리를 재요청할 수 있습니다.
+4. **앱 구동 시 구매 목록 수신 및 백엔드 상태 동기화 (`startup_sync`)**:
+   - Android 앱은 **페이지 로드 완료 + Play Billing 연결 완료**가 모두 충족되는 즉시 1회 `queryPurchases()`를 자동 실행하고, 결과를 `auction-quiz-billing-purchases` 이벤트(`reason: 'startup_sync'`)로 웹에 전달합니다(보유 건이 없어도 `purchases: []`로 1회 전달).
+   - 만약 React 컴포넌트 마운트 전에 이벤트가 먼저 발행되었을 수 있으므로, 마운트 시점에 `window.__AUCTION_QUIZ_BILLING__?.lastPurchasesSync` 또는 `window.AuctionQuizBilling?.getCachedPurchases()`를 함께 읽어 백엔드(`POST /api/iap/purchases/sync` 등)와 구매·구독 상태를 동기화하세요.
+   - 웹에서 `accessToken`이 준비된 이후에 동기화를 보내야 하므로, `startup_sync`로 받은 목록을 상태에 보관했다가 `accessToken`이 있을 때 백엔드 동기화 API를 호출하는 패턴을 권장합니다.
+5. **구독 상태·구매 내역 Google Play 스토어 앱링크(딥링크) 요청**:
+   - 사용자 마이페이지/결제내역 화면에서 **"Google Play 구독 관리"** 또는 **"Google Play 구매내역 보기"** 버튼을 누르면 아래 브리지 메서드를 호출하세요.
+   - Android 앱은 `com.android.vending`(Play 스토어 앱)으로 직접 연결하며, 스토어 앱이 없는 환경에서는 외부 브라우저로 안전하게 폴백합니다.
+   - 또한 웹에서 일반 `<a href="https://play.google.com/store/...">` 링크를 열어도 WebView가 자동으로 가로채 Play 스토어 앱으로 열어줍니다.
 
 ```tsx
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota: () => Promise<void>) {
   const [isReady, setIsReady] = useState(() => window.AuctionQuizBilling?.isBillingReady() ?? false);
   const [products, setProducts] = useState<AuctionQuizBillingProduct[]>([]);
+  const [ownedPurchases, setOwnedPurchases] = useState<AuctionQuizBillingPurchase[]>([]);
+  const [hasStartupSync, setHasStartupSync] = useState(false);
   const [purchasing, setPurchasing] = useState(false);
 
   // 1. 웹 로그인 토큰 변경 시 Android 메모리에 동기화
@@ -635,6 +654,34 @@ export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota:
     }
   }, [accessToken]);
 
+  // 2. 앱 구동 시 전달된 Play 구매 목록을 백엔드와 동기화
+  const syncOwnedPurchasesWithBackend = useCallback(
+    async (purchases: AuctionQuizBillingPurchase[], token: string) => {
+      await fetch(`${BACKEND_API_BASE_URL}/api/iap/purchases/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          source: 'android_startup_sync',
+          purchases: purchases.map((p) => ({
+            orderId: p.orderId,
+            productId: p.productId,
+            purchaseToken: p.purchaseToken,
+            productType: p.productType === 'subs' ? 'subscription' : 'inapp',
+            purchaseState: p.purchaseState,
+            purchaseTime: p.purchaseTime,
+            isAcknowledged: p.isAcknowledged,
+            isAutoRenewing: p.isAutoRenewing,
+          })),
+        }),
+      });
+      await onRefreshQuota();
+    },
+    [onRefreshQuota],
+  );
+
   useEffect(() => {
     if (!window.AuctionQuizBilling) return;
 
@@ -643,6 +690,21 @@ export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota:
       const cached = JSON.parse(window.AuctionQuizBilling.getCachedProducts() || '[]');
       if (cached.length > 0) setProducts(cached);
     } catch {}
+
+    // React 마운트 전에 startup_sync가 이미 끝났을 수 있으므로 캐시/스냅샷 우선 확인
+    const snapshot = window.__AUCTION_QUIZ_BILLING__?.lastPurchasesSync;
+    if (snapshot?.success && Array.isArray(snapshot.purchases)) {
+      setOwnedPurchases(snapshot.purchases);
+      setHasStartupSync(true);
+    } else {
+      try {
+        const cachedPurchases = JSON.parse(window.AuctionQuizBilling.getCachedPurchases?.() || '[]');
+        if (Array.isArray(cachedPurchases) && cachedPurchases.length > 0) {
+          setOwnedPurchases(cachedPurchases);
+          setHasStartupSync(true);
+        }
+      } catch {}
+    }
 
     const handleReady = (e: Event) => {
       const ready = (e as CustomEvent<{ isReady: boolean }>).detail.isReady;
@@ -657,6 +719,35 @@ export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota:
         e as CustomEvent<{ success: boolean; products: AuctionQuizBillingProduct[] }>
       ).detail;
       if (success) setProducts(products);
+    };
+
+    const handlePurchases = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          success: boolean;
+          purchases: AuctionQuizBillingPurchase[];
+          reason: string;
+        }>
+      ).detail;
+      if (detail.success) {
+        setOwnedPurchases(detail.purchases);
+        setHasStartupSync(true);
+      }
+    };
+
+    const handleDeepLink = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          success: boolean;
+          target: string;
+          url: string;
+          openedInPlayStoreApp: boolean;
+          error: string | null;
+        }>
+      ).detail;
+      if (!detail.success && detail.error) {
+        alert(`Google Play 이동 실패: ${detail.error}`);
+      }
     };
 
     const handlePurchase = async (e: Event) => {
@@ -714,14 +805,24 @@ export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota:
 
     window.addEventListener('auction-quiz-billing-ready', handleReady);
     window.addEventListener('auction-quiz-billing-products', handleProducts);
+    window.addEventListener('auction-quiz-billing-purchases', handlePurchases);
+    window.addEventListener('auction-quiz-billing-deeplink', handleDeepLink);
     window.addEventListener('auction-quiz-billing-purchase', handlePurchase);
 
     return () => {
       window.removeEventListener('auction-quiz-billing-ready', handleReady);
       window.removeEventListener('auction-quiz-billing-products', handleProducts);
+      window.removeEventListener('auction-quiz-billing-purchases', handlePurchases);
+      window.removeEventListener('auction-quiz-billing-deeplink', handleDeepLink);
       window.removeEventListener('auction-quiz-billing-purchase', handlePurchase);
     };
   }, [accessToken, onRefreshQuota]);
+
+  // accessToken과 startup_sync 목록이 준비되면 백엔드 상태 동기화 실행
+  useEffect(() => {
+    if (!accessToken || !hasStartupSync) return;
+    syncOwnedPurchasesWithBackend(ownedPurchases, accessToken).catch(console.error);
+  }, [accessToken, hasStartupSync, ownedPurchases, syncOwnedPurchasesWithBackend]);
 
   const buyProduct = (productId: string, purchaseOptionId?: string, offerToken?: string) => {
     setPurchasing(true);
@@ -732,9 +833,41 @@ export function useGooglePlayBilling(accessToken: string | null, onRefreshQuota:
     }
   };
 
-  return { isReady, products, purchasing, buyProduct };
+  // 구독 상태 확인 및 구매 내역 Google Play 스토어 딥링크
+  const openPlaySubscriptions = (productId?: string) => {
+    return window.AuctionQuizBilling?.openPlayStoreSubscriptions(productId) ?? false;
+  };
+
+  const openPlayOrderHistory = () => {
+    return window.AuctionQuizBilling?.openPlayStoreOrderHistory() ?? false;
+  };
+
+  const openPlayPaymentMethods = () => {
+    return window.AuctionQuizBilling?.openPlayStorePaymentMethods() ?? false;
+  };
+
+  return {
+    isReady,
+    products,
+    ownedPurchases,
+    purchasing,
+    buyProduct,
+    openPlaySubscriptions,
+    openPlayOrderHistory,
+    openPlayPaymentMethods,
+  };
 }
 ```
+
+#### Google Play 스토어 앱링크(딥링크) 타겟 표
+
+| 호출 방법 | 열리는 Google Play 화면 | 생성 URL |
+| --- | --- | --- |
+| `window.AuctionQuizBilling?.openPlayStoreSubscriptions()` | 내 Google Play 정기 결제 목록 | `https://play.google.com/store/account/subscriptions` |
+| `window.AuctionQuizBilling?.openPlayStoreSubscriptions('quiz_pass_monthly')` | 특정 구독 상품 상세 관리 화면 | `https://play.google.com/store/account/subscriptions?sku=quiz_pass_monthly&package=com.auctionquiz.app` |
+| `window.AuctionQuizBilling?.openPlayStoreOrderHistory()` | Google Play 주문/구매 내역 | `https://play.google.com/store/account/orderhistory` |
+| `window.AuctionQuizBilling?.openPlayStorePaymentMethods()` | Google Play 결제 수단 관리 | `https://play.google.com/store/paymentmethods` |
+| `window.AuctionQuizBilling?.openPlayStoreDeepLink('app_details')` | Play 스토어 앱 상세 페이지 | `https://play.google.com/store/apps/details?id=com.auctionquiz.app` |
 
 ### 8. 출시 전 체크리스트
 

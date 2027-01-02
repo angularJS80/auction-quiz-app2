@@ -74,6 +74,16 @@ object ExternalUrlHandler {
     val scheme = uri.scheme?.lowercase()
 
     if (scheme == "http" || scheme == "https") {
+      if (isPlayStoreUrl(url)) {
+        val result =
+          openPlayStoreDeepLink(
+            context = context,
+            rawUrl = url,
+            intentLauncher = intentLauncher,
+            externalBrowserLauncher = externalBrowserLauncher,
+          )
+        return result.opened
+      }
       return false
     }
 
@@ -382,6 +392,146 @@ object ExternalUrlHandler {
     val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
     return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+  }
+
+  const val PLAY_STORE_PACKAGE = "com.android.vending"
+  private const val PLAY_STORE_HOST = "play.google.com"
+
+  data class PlayStoreDeepLinkResult(
+    val opened: Boolean,
+    val url: String,
+    val openedInPlayStoreApp: Boolean,
+    val error: String? = null,
+  )
+
+  fun isPlayStoreUrl(rawUrl: String?): Boolean {
+    if (rawUrl.isNullOrBlank()) return false
+    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase()
+    if (scheme == "market") return true
+    if (scheme != "http" && scheme != "https") return false
+    val host = uri.host?.lowercase() ?: return false
+    val path = uri.path.orEmpty()
+    return host == PLAY_STORE_HOST && path.startsWith("/store", ignoreCase = true)
+  }
+
+  fun buildPlayStoreDeepLinkUrl(
+    context: Context,
+    target: String?,
+    productId: String? = null,
+  ): String? {
+    val cleanTarget = target?.trim().orEmpty()
+    val cleanSku =
+      productId
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.equals("null", true) && !it.equals("undefined", true) }
+    val packageName = context.packageName
+
+    if (isPlayStoreUrl(cleanTarget)) {
+      return cleanTarget
+    }
+
+    return when (cleanTarget.lowercase()) {
+      "", "subscriptions", "subscription", "subs", "manage_subscription", "manage_subscriptions" -> {
+        if (cleanSku != null) {
+          "https://play.google.com/store/account/subscriptions?sku=${Uri.encode(cleanSku)}&package=${Uri.encode(packageName)}"
+        } else {
+          "https://play.google.com/store/account/subscriptions"
+        }
+      }
+      "orderhistory", "order_history", "orders", "purchases", "purchase_history", "budget_history" -> {
+        "https://play.google.com/store/account/orderhistory"
+      }
+      "paymentmethods", "payment_methods", "payment", "payments" -> {
+        "https://play.google.com/store/paymentmethods"
+      }
+      "app", "app_details", "store", "details" -> {
+        "https://play.google.com/store/apps/details?id=${Uri.encode(packageName)}"
+      }
+      else -> null
+    }
+  }
+
+  fun openPlayStoreDeepLinkTarget(
+    context: Context,
+    target: String?,
+    productId: String? = null,
+    intentLauncher: (Intent) -> Unit = { intent -> context.startActivity(intent) },
+    externalBrowserLauncher: (String) -> Boolean = { url ->
+      openInExternalBrowser(context, url, intentLauncher)
+    },
+  ): PlayStoreDeepLinkResult {
+    val url = buildPlayStoreDeepLinkUrl(context, target, productId)
+    if (url == null) {
+      return PlayStoreDeepLinkResult(
+        opened = false,
+        url = "",
+        openedInPlayStoreApp = false,
+        error = "Unsupported Google Play deep link target: ${target.orEmpty()}",
+      )
+    }
+    return openPlayStoreDeepLink(
+      context = context,
+      rawUrl = url,
+      intentLauncher = intentLauncher,
+      externalBrowserLauncher = externalBrowserLauncher,
+    )
+  }
+
+  fun openPlayStoreDeepLink(
+    context: Context,
+    rawUrl: String,
+    intentLauncher: (Intent) -> Unit = { intent -> context.startActivity(intent) },
+    externalBrowserLauncher: (String) -> Boolean = { url ->
+      openInExternalBrowser(context, url, intentLauncher)
+    },
+  ): PlayStoreDeepLinkResult {
+    val url = rawUrl.trim()
+    val uri = runCatching { Uri.parse(url) }.getOrNull()
+    if (uri == null || !isPlayStoreUrl(url)) {
+      return PlayStoreDeepLinkResult(
+        opened = false,
+        url = url,
+        openedInPlayStoreApp = false,
+        error = "Invalid Google Play Store URL.",
+      )
+    }
+
+    val playStoreIntent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage(PLAY_STORE_PACKAGE)
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (context !is Activity) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+
+    try {
+      intentLauncher(playStoreIntent)
+      Log.d(TAG, "Opened Play Store deep link in Play Store app: ${safeUriSummary(uri)}")
+      return PlayStoreDeepLinkResult(
+        opened = true,
+        url = url,
+        openedInPlayStoreApp = true,
+      )
+    } catch (e: RuntimeException) {
+      Log.w(TAG, "Play Store app unavailable for deep link, falling back to browser: ${e.message}")
+    }
+
+    if (uri.scheme?.lowercase() in setOf("http", "https") && externalBrowserLauncher(url)) {
+      return PlayStoreDeepLinkResult(
+        opened = true,
+        url = url,
+        openedInPlayStoreApp = false,
+      )
+    }
+
+    return PlayStoreDeepLinkResult(
+      opened = false,
+      url = url,
+      openedInPlayStoreApp = false,
+      error = "Unable to open Google Play Store deep link.",
+    )
   }
 
   private fun safeUriSummary(uri: Uri?): String {

@@ -446,12 +446,35 @@ fun AuctionQuizApp(
     }
 
   var playBillingBridgeRef by remember { mutableStateOf<PlayBillingBridge?>(null) }
+  var hasDispatchedStartupPurchasesSync by remember { mutableStateOf(false) }
+
+  val triggerStartupPurchasesSync: (PlayBillingManager) -> Unit = { manager ->
+    if (!hasDispatchedStartupPurchasesSync && pageLoaded && manager.isReady()) {
+      hasDispatchedStartupPurchasesSync = true
+      manager.queryPurchases { success, purchases, error ->
+        if (!success) {
+          hasDispatchedStartupPurchasesSync = false
+        }
+        playBillingBridgeRef?.dispatchPurchasesList(
+          success = success,
+          purchases = purchases,
+          error = error,
+          reason = "startup_sync",
+        )
+      }
+    }
+  }
+
+  lateinit var billingManagerRef: PlayBillingManager
   val billingManager =
     remember(context) {
       PlayBillingManager(
         context = context,
         onBillingReadyChanged = { isReady ->
           playBillingBridgeRef?.dispatchBillingReady(isReady)
+          if (isReady) {
+            triggerStartupPurchasesSync(billingManagerRef)
+          }
         },
         onPurchaseEvent = { status, purchase, error ->
           playBillingBridgeRef?.dispatchPurchaseResult(status, purchase, error)
@@ -487,7 +510,7 @@ fun AuctionQuizApp(
             )
           }
         },
-      )
+      ).also { billingManagerRef = it }
     }
 
   val billingBridge =
@@ -611,8 +634,27 @@ fun AuctionQuizApp(
                 playBillingBridgeRef?.dispatchPurchasesList(success, purchases, error)
               }
             }
+
+            override fun onOpenPlayStoreDeepLink(target: String, productId: String?): Boolean {
+              val result =
+                ExternalUrlHandler.openPlayStoreDeepLinkTarget(
+                  context = context,
+                  target = target,
+                  productId = productId,
+                )
+              playBillingBridgeRef?.dispatchDeepLinkResult(
+                success = result.opened,
+                target = target,
+                url = result.url,
+                productId = productId,
+                openedInPlayStoreApp = result.openedInPlayStoreApp,
+                error = result.error,
+              )
+              return result.opened
+            }
           },
         getWebView = { webViewRef },
+        appContext = context,
       ).also { playBillingBridgeRef = it }
     }
 
@@ -735,6 +777,7 @@ fun AuctionQuizApp(
               bridge.updateCurrentUrl(url)
               adMobBridge.updateCurrentUrl(url)
               billingBridge.updateCurrentUrl(url)
+              hasDispatchedStartupPurchasesSync = false
               pageLoaded = false
               isLoading = true
               hasLoadError = false
@@ -768,6 +811,7 @@ fun AuctionQuizApp(
                 )
                 if (billingManager.isReady()) {
                   billingBridge.dispatchBillingReady(true)
+                  triggerStartupPurchasesSync(billingManager)
                 }
               }
             }
